@@ -28,3 +28,16 @@ Thumbs.db
 *.log
 *.tmp
 *.bak
+
+# Python Artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# Node & Frontend Artifacts
+node_modules/
+dist/
+*.tsbuildinfo
