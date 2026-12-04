@@ -25,7 +25,17 @@ public final class ArgusAgent {
                 TelemetryRingBuffer.create(DEFAULT_RING_BUFFER_CAPACITY);
         SensorBridge.registerRingBuffer(ringBuffer);
 
-        // 2. Attach ByteBuddy transformation
+        // 2. Start non-blocking loopback exporter to local Collector (unless disabled for in-process tests)
+        if (Boolean.parseBoolean(System.getProperty("argus.exporter.enabled", "true"))) {
+            String collectorUrl = System.getProperty(
+                    "argus.collector.url",
+                    LoopbackCollectorExporter.DEFAULT_COLLECTOR_URL
+            );
+            String serviceName = System.getProperty("argus.service.name", "argus-java-service");
+            new LoopbackCollectorExporter(ringBuffer, collectorUrl, serviceName).start();
+        }
+
+        // 3. Attach ByteBuddy transformation
         buildAgentBuilder().installOn(inst);
 
         System.out.println("[Argus] Runtime sensor initialized with capacity " + DEFAULT_RING_BUFFER_CAPACITY);
