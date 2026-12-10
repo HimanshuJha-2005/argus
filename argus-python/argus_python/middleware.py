@@ -1,38 +1,67 @@
-"""Pure ASGI 3.0 Runtime Sensor middleware for FastAPI and Starlette."""
+"""Pure ASGI 3.0 Runtime Sensor middleware for FastAPI, Starlette, and raw ASGI apps."""
 
 from __future__ import annotations
 
+import asyncio
 import time
+from dataclasses import asdict, dataclass, is_dataclass
 from typing import Any, Awaitable, Callable
 
 from argus_python.buffer import TelemetryBuffer
-from argus_python.exporter import DEFAULT_COLLECTOR_URL, LoopbackExporter
+from argus_python.config import DEFAULT_COLLECTOR_URL, SensorConfig
+from argus_python.exporter import CircuitBreaker, LoopbackExporter
+from argus_python.privacy import (
+    PrivacyPolicy,
+    mask_principal_id,
+    should_skip_body,
+)
 from argus_python.telemetry import MAX_PAYLOAD_BYTES, TelemetryEvent
 
 ASGIApp = Callable[[dict[str, Any], Callable[..., Awaitable[Any]], Callable[..., Awaitable[Any]]], Awaitable[None]]
 
 
-def _decode_headers(raw_headers: list[tuple[bytes, bytes]] | None) -> dict[str, str]:
-    if not raw_headers:
-        return {}
-    decoded: dict[str, str] = {}
-    for key_bytes, val_bytes in raw_headers:
-        key = key_bytes.decode("latin-1").lower()
-        val = val_bytes.decode("latin-1")
-        decoded[key] = val
-    return decoded
+@dataclass(frozen=True, slots=True)
+class SensorStats:
+    """Point-in-time operational snapshot of the Python Runtime Sensor."""
+
+    requests_observed: int
+    active_requests: int
+    events_enqueued: int
+    events_dropped_buffer: int
+    sensor_errors_suppressed: int
+    lifespan_started: bool
+    lifespan_stopped: bool
+    buffer_size: int
+    buffer_capacity: int
+    buffer_dropped_total: int
 
 
 def _extract_route_template(scope: dict[str, Any]) -> str:
+    raw_path = str(scope.get("path") or "/unknown")
     route = scope.get("route")
     if route is not None:
-        template = getattr(route, "path", None) or getattr(route, "path_format", None)
+        # Prefer OpenAPI-normalized path_format (strips type converters and includes Mount {path})
+        template = getattr(route, "path_format", None) or getattr(route, "path", None)
         if isinstance(template, str) and template:
+            root_path = scope.get("root_path")
+            is_mount_route = hasattr(route, "routes") or (
+                getattr(route, "app", None) is not None
+                and getattr(route, "app", None) is scope.get("endpoint")
+            )
+            if (
+                not is_mount_route
+                and isinstance(root_path, str)
+                and root_path
+                and raw_path.startswith(root_path)
+                and (raw_path == root_path or raw_path[len(root_path) : len(root_path) + 1] == "/")
+            ):
+                base = root_path.rstrip("/")
+                return f"{base}{template}"
             return template
-    return str(scope.get("path") or "/unknown")
+    return raw_path
 
 
-def _extract_auth_context(scope: dict[str, Any], req_headers: dict[str, str]) -> tuple[str, tuple[str, ...]]:
+def _extract_auth_context(scope: dict[str, Any]) -> tuple[str, tuple[str, ...]]:
     user = scope.get("user")
     principal_id = ""
     roles: tuple[str, ...] = ()
@@ -48,37 +77,150 @@ def _extract_auth_context(scope: dict[str, Any], req_headers: dict[str, str]) ->
     if auth is not None:
         scopes = getattr(auth, "scopes", None)
         if scopes:
-            roles = tuple(str(s) for s in scopes)
-
-    if not principal_id and "x-principal-id" in req_headers:
-        principal_id = req_headers["x-principal-id"]
-    if not roles and "x-principal-roles" in req_headers:
-        roles = tuple(r.strip() for r in req_headers["x-principal-roles"].split(",") if r.strip())
+            roles = tuple(str(s) for s in scopes if s is not None and str(s).strip())
 
     return principal_id, roles
 
 
+def _append_payload_chunk(
+    single: bytes,
+    buf: bytearray | None,
+    body: bytes | bytearray | memoryview,
+    max_bytes: int,
+) -> tuple[bytes, bytearray | None, bool]:
+    """Bounds captured body bytes to max_bytes while avoiding bytearray overhead for single-chunk bodies."""
+    if buf is None:
+        if not single:
+            if len(body) <= max_bytes:
+                return (body if type(body) is bytes else bytes(body)), None, False
+            sliced = body[:max_bytes] if type(body) is bytes else memoryview(body)[:max_bytes]
+            return bytes(sliced), None, True
+        if len(single) >= max_bytes:
+            return single, None, True
+        buf = bytearray(single)
+        single = b""
+    remaining = max_bytes - len(buf)
+    if remaining <= 0:
+        return single, buf, True
+    if len(body) <= remaining:
+        buf.extend(body)
+        return single, buf, False
+    sliced = body[:remaining] if type(body) is bytes else memoryview(body)[:remaining]
+    buf.extend(sliced)
+    return single, buf, True
+
+
 class ArgusASGIMiddleware:
-    """In-process ASGI Runtime Sensor observing endpoints, route templates, and payloads."""
+    """In-process ASGI 3.0 Runtime Sensor observing endpoints, route templates, and payloads."""
 
     def __init__(
         self,
         app: ASGIApp,
         *,
+        config: SensorConfig | None = None,
         buffer: TelemetryBuffer[TelemetryEvent] | None = None,
-        exporter: LoopbackExporter | None = None,
+        exporter: Any | None = None,
         collector_url: str = DEFAULT_COLLECTOR_URL,
         service_name: str = "argus-python-service",
-        enable_exporter: bool = True,
+        enable_exporter: bool | None = None,
+        privacy: PrivacyPolicy | None = None,
     ) -> None:
         self.app = app
-        self.buffer = buffer or TelemetryBuffer()
-        self._enable_exporter = enable_exporter
+        self.config = config or SensorConfig(
+            service_name=service_name,
+            collector_url=collector_url,
+            enable_exporter=True if enable_exporter is None else enable_exporter,
+            privacy=privacy or PrivacyPolicy.standard(),
+        )
+        if config is not None:
+            resolved_enable = config.enable_exporter if enable_exporter is None else enable_exporter
+            resolved_privacy = privacy if privacy is not None else config.privacy
+        else:
+            resolved_enable = True if enable_exporter is None else enable_exporter
+            resolved_privacy = privacy or self.config.privacy
+
+        self._privacy = resolved_privacy
+        self._max_payload_bytes = min(self.config.max_payload_bytes, MAX_PAYLOAD_BYTES)
+        self._enable_exporter = resolved_enable
+        self.buffer = buffer or TelemetryBuffer(
+            capacity=self.config.buffer_capacity,
+            max_bytes=self.config.max_buffer_bytes,
+        )
         self.exporter = exporter or LoopbackExporter(
             self.buffer,
-            collector_url=collector_url,
-            service_name=service_name,
+            collector_url=self.config.collector_url,
+            uds_path=self.config.uds_path,
+            service_name=self.config.service_name,
+            batch_size=self.config.batch_size,
+            circuit_breaker=CircuitBreaker(self.config.failure_threshold, self.config.cooldown_seconds),
+            flush_interval_seconds=self.config.flush_interval_seconds,
+            request_timeout_seconds=self.config.request_timeout_seconds,
+            allow_remote_collector=self.config.allow_remote_collector,
         )
+
+        self._requests_observed = 0
+        self._active_requests = 0
+        self._events_enqueued = 0
+        self._events_dropped_buffer = 0
+        self._sensor_errors_suppressed = 0
+        self._lifespan_started = False
+        self._lifespan_stopped = False
+
+    def get_stats(self) -> SensorStats:
+        """Returns a point-in-time operational snapshot of the Runtime Sensor."""
+        return SensorStats(
+            requests_observed=self._requests_observed,
+            active_requests=self._active_requests,
+            events_enqueued=self._events_enqueued,
+            events_dropped_buffer=self._events_dropped_buffer,
+            sensor_errors_suppressed=self._sensor_errors_suppressed,
+            lifespan_started=self._lifespan_started,
+            lifespan_stopped=self._lifespan_stopped,
+            buffer_size=self.buffer.size(),
+            buffer_capacity=self.buffer.capacity,
+            buffer_dropped_total=self.buffer.dropped_events_total,
+        )
+
+    def health(self) -> dict[str, Any]:
+        """Returns a JSON-serializable sensor health summary."""
+        stats = self.get_stats()
+        exporter_health = (
+            self.exporter.get_stats() if hasattr(self.exporter, "get_stats") else None
+        )
+        return {
+            "status": "ok",
+            "service": self.config.service_name,
+            "requests_observed": stats.requests_observed,
+            "active_requests": stats.active_requests,
+            "events_enqueued": stats.events_enqueued,
+            "events_dropped_buffer": stats.events_dropped_buffer,
+            "sensor_errors_suppressed": stats.sensor_errors_suppressed,
+            "lifespan_started": stats.lifespan_started,
+            "lifespan_stopped": stats.lifespan_stopped,
+            "buffer": {
+                "size": stats.buffer_size,
+                "capacity": stats.buffer_capacity,
+                "dropped_events_total": stats.buffer_dropped_total,
+            },
+            "exporter": asdict(exporter_health) if is_dataclass(exporter_health) else exporter_health,
+        }
+
+    async def startup(self) -> None:
+        if self._enable_exporter:
+            try:
+                self.exporter.ensure_started()
+                self._lifespan_started = True
+                self._lifespan_stopped = False
+            except Exception:
+                self._sensor_errors_suppressed += 1
+
+    async def shutdown(self) -> None:
+        if self._enable_exporter:
+            try:
+                await self.exporter.stop()
+                self._lifespan_stopped = True
+            except Exception:
+                self._sensor_errors_suppressed += 1
 
     async def __call__(
         self,
@@ -86,7 +228,11 @@ class ArgusASGIMiddleware:
         receive: Callable[..., Awaitable[Any]],
         send: Callable[..., Awaitable[Any]],
     ) -> None:
-        if scope.get("type") != "http":
+        scope_type = scope.get("type")
+        if scope_type == "lifespan":
+            await self._handle_lifespan(scope, receive, send)
+            return
+        if scope_type != "http":
             await self.app(scope, receive, send)
             return
 
@@ -94,52 +240,104 @@ class ArgusASGIMiddleware:
             try:
                 self.exporter.ensure_started()
             except Exception:
-                pass
+                self._sensor_errors_suppressed += 1
 
+        self._requests_observed += 1
+        self._active_requests += 1
         start_ns = time.perf_counter_ns()
-        req_chunks = bytearray()
-        resp_chunks = bytearray()
+
+        raw_req_headers = scope.get("headers")
+        # ASGI permits single-use iterables. Preserve them for downstream consumers.
+        if raw_req_headers is not None and not isinstance(raw_req_headers, (list, tuple, dict)):
+            raw_req_headers = list(raw_req_headers)
+            scope = {**scope, "headers": raw_req_headers}
+        capture_req = self._privacy.capture_request_body and not (
+            self._privacy.skip_binary_bodies and should_skip_body(raw_req_headers)
+        )
+        capture_resp_allowed = self._privacy.capture_response_body
+        capture_resp = capture_resp_allowed
+
+        req_single = b""
+        req_chunks: bytearray | None = None
+        resp_single = b""
+        resp_chunks: bytearray | None = None
         truncated = False
         status_code = 500
-        resp_headers_raw: list[tuple[bytes, bytes]] = []
+        response_started = False
+        saw_disconnect = False
+        resp_headers_raw: Any = ()
+        max_bytes = self._max_payload_bytes
 
         async def wrapped_receive() -> dict[str, Any]:
-            nonlocal truncated
+            nonlocal truncated, saw_disconnect, req_single, req_chunks
             message = await receive()
-            if message.get("type") == "http.request":
-                body = message.get("body") or b""
-                if body:
-                    remaining = MAX_PAYLOAD_BYTES - len(req_chunks)
-                    if remaining > 0:
-                        req_chunks.extend(body[:remaining])
-                    if len(body) > remaining:
-                        truncated = True
+            try:
+                if type(message) is dict:
+                    msg_type = message.get("type")
+                    if msg_type == "http.disconnect":
+                        saw_disconnect = True
+                    elif capture_req and msg_type == "http.request":
+                        body = message.get("body")
+                        if body and isinstance(body, (bytes, bytearray, memoryview)):
+                            req_single, req_chunks, req_trunc = _append_payload_chunk(
+                                req_single, req_chunks, body, max_bytes
+                            )
+                            if req_trunc:
+                                truncated = True
+            except Exception:
+                self._sensor_errors_suppressed += 1
             return message
 
         async def wrapped_send(message: dict[str, Any]) -> None:
-            nonlocal status_code, resp_headers_raw, truncated
-            msg_type = message.get("type")
-            if msg_type == "http.response.start":
-                status_code = int(message.get("status", 200))
-                resp_headers_raw = list(message.get("headers") or [])
-            elif msg_type == "http.response.body":
-                body = message.get("body") or b""
-                if body:
-                    remaining = MAX_PAYLOAD_BYTES - len(resp_chunks)
-                    if remaining > 0:
-                        resp_chunks.extend(body[:remaining])
-                    if len(body) > remaining:
-                        truncated = True
+            nonlocal status_code, resp_headers_raw, truncated, response_started, capture_resp, resp_single, resp_chunks
+            try:
+                if type(message) is dict:
+                    msg_type = message.get("type")
+                    if msg_type == "http.response.start":
+                        response_started = True
+                        status_code = int(message.get("status", 200))
+                        resp_headers_raw = message.get("headers") or ()
+                        if not isinstance(resp_headers_raw, (list, tuple, dict)):
+                            resp_headers_raw = list(resp_headers_raw)
+                            message = {**message, "headers": resp_headers_raw}
+                        if capture_resp_allowed and self._privacy.skip_binary_bodies and should_skip_body(resp_headers_raw):
+                            capture_resp = False
+                    elif capture_resp and msg_type == "http.response.body":
+                        body = message.get("body")
+                        if body and isinstance(body, (bytes, bytearray, memoryview)):
+                            resp_single, resp_chunks, resp_trunc = _append_payload_chunk(
+                                resp_single, resp_chunks, body, max_bytes
+                            )
+                            if resp_trunc:
+                                truncated = True
+            except Exception:
+                self._sensor_errors_suppressed += 1
             await send(message)
 
         try:
             await self.app(scope, wrapped_receive, wrapped_send)
+        except BaseException as exc:
+            if not response_started and (isinstance(exc, asyncio.CancelledError) or saw_disconnect):
+                status_code = 499
+            raise
         finally:
+            self._active_requests = max(0, self._active_requests - 1)
             try:
                 duration_ns = time.perf_counter_ns() - start_ns
-                req_headers = _decode_headers(scope.get("headers"))
-                resp_headers = _decode_headers(resp_headers_raw)
-                principal_id, roles = _extract_auth_context(scope, req_headers)
+                raw_req_hdrs = scope.get("headers")
+                principal_id, roles = _extract_auth_context(scope)
+                req_headers, hdr_principal, hdr_roles = self._privacy.sanitize_request_with_auth(
+                    raw_req_hdrs,
+                    need_principal=not principal_id,
+                    need_roles=not roles,
+                )
+                if not principal_id:
+                    principal_id = hdr_principal
+                if not roles:
+                    roles = hdr_roles
+                resp_headers = self._privacy.sanitize_headers(resp_headers_raw)
+                if self._privacy.mask_principal and principal_id:
+                    principal_id = mask_principal_id(principal_id)
 
                 event = TelemetryEvent.create(
                     http_method=str(scope.get("method") or "GET"),
@@ -151,27 +349,43 @@ class ArgusASGIMiddleware:
                     roles=roles,
                     request_headers=req_headers,
                     response_headers=resp_headers,
-                    request_payload=bytes(req_chunks),
-                    response_payload=bytes(resp_chunks),
+                    request_payload=(bytes(req_chunks) if req_chunks is not None else req_single) if capture_req else b"",
+                    response_payload=(bytes(resp_chunks) if resp_chunks is not None else resp_single) if capture_resp else b"",
+                    payload_truncated=truncated,
+                    max_payload_bytes=max_bytes,
                 )
-                if truncated and not event.payload_truncated:
-                    event = TelemetryEvent(
-                        event_id=event.event_id,
-                        timestamp_epoch_ms=event.timestamp_epoch_ms,
-                        duration_nanos=event.duration_nanos,
-                        http_method=event.http_method,
-                        route_template=event.route_template,
-                        path=event.path,
-                        response_status=event.response_status,
-                        principal_id=event.principal_id,
-                        roles=event.roles,
-                        request_headers=event.request_headers,
-                        response_headers=event.response_headers,
-                        request_payload=event.request_payload,
-                        response_payload=event.response_payload,
-                        payload_truncated=True,
-                    )
-                self.buffer.offer(event)
+                if self.buffer.offer(event):
+                    self._events_enqueued += 1
+                else:
+                    self._events_dropped_buffer += 1
             except Exception:
                 # Silent Failure Invariant: never break host requests
-                pass
+                self._sensor_errors_suppressed += 1
+
+    async def _handle_lifespan(
+        self,
+        scope: dict[str, Any],
+        receive: Callable[..., Awaitable[Any]],
+        send: Callable[..., Awaitable[Any]],
+    ) -> None:
+        saw_shutdown = False
+
+        async def wrapped_life_receive() -> dict[str, Any]:
+            nonlocal saw_shutdown
+            msg = await receive()
+            try:
+                if isinstance(msg, dict):
+                    msg_type = msg.get("type")
+                    if msg_type == "lifespan.startup":
+                        await self.startup()
+                    elif msg_type == "lifespan.shutdown":
+                        saw_shutdown = True
+            except Exception:
+                self._sensor_errors_suppressed += 1
+            return msg
+
+        try:
+            await self.app(scope, wrapped_life_receive, send)
+        finally:
+            if saw_shutdown or self._lifespan_started:
+                await self.shutdown()

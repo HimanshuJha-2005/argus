@@ -1,10 +1,13 @@
+import asyncio
 import httpx
 import pytest
 from fastapi import FastAPI
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from argus_python.buffer import TelemetryBuffer
+from argus_python.config import SensorConfig
 from argus_python.middleware import ArgusASGIMiddleware
+from argus_python.privacy import PrivacyPolicy
 
 
 def _make_app(buffer: TelemetryBuffer) -> FastAPI:
@@ -107,3 +110,242 @@ async def test_silent_failure_never_breaks_host_request():
 
     assert res.status_code == 200
     assert res.json() == {"ok": True}
+
+
+@pytest.mark.asyncio
+async def test_route_template_handles_path_converters_mounts_and_404():
+    buf = TelemetryBuffer(capacity=64)
+    app = FastAPI()
+
+    @app.get("/api/v1/items/{item_id:int}")
+    async def get_item(item_id: int):
+        return {"item_id": item_id}
+
+    sub = FastAPI()
+
+    @sub.get("/widgets/{widget_id:int}")
+    async def get_widget(widget_id: int):
+        return {"widget_id": widget_id}
+
+    app.mount("/sub", sub)
+    app.add_middleware(ArgusASGIMiddleware, buffer=buf, enable_exporter=False)
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        r1 = await client.get("/api/v1/items/42")
+        r2 = await client.get("/sub/widgets/7")
+        r3 = await client.get("/missing/123")
+
+    assert r1.status_code == 200
+    assert r2.status_code == 200
+    assert r3.status_code == 404
+
+    events = buf.drain_to(10)
+    assert [e.route_template for e in events] == [
+        "/api/v1/items/{item_id}",
+        "/sub/widgets/{widget_id}",
+        "/missing/123",
+    ]
+    assert [e.path for e in events] == [
+        "/api/v1/items/42",
+        "/sub/widgets/7",
+        "/missing/123",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_redacts_sensitive_headers_by_default_and_skips_binary_bodies():
+    buf = TelemetryBuffer(capacity=64)
+    app = FastAPI()
+
+    @app.post("/upload")
+    async def upload():
+        return JSONResponse(
+            {"ok": True},
+            headers={"Set-Cookie": "sid=secret_cookie_val", "X-Trace-Id": "tr-1"},
+        )
+
+    app.add_middleware(ArgusASGIMiddleware, buffer=buf, enable_exporter=False)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        res = await client.post(
+            "/upload",
+            content=b"\x89PNG\r\n\x1a\nbinarydata",
+            headers={
+                "Content-Type": "application/octet-stream",
+                "Authorization": "Bearer secret-token-xyz",
+                "Cookie": "auth=secret-cookie",
+            },
+        )
+
+    assert res.status_code == 200
+    events = buf.drain_to(10)
+    assert len(events) == 1
+    ev = events[0]
+    assert ev.request_headers["authorization"] == "[REDACTED]"
+    assert ev.request_headers["cookie"] == "[REDACTED]"
+    assert ev.response_headers["set-cookie"] == "[REDACTED]"
+    assert ev.response_headers["x-trace-id"] == "tr-1"
+    assert ev.request_payload == b""
+    assert ev.response_payload == b'{"ok":true}'
+
+
+@pytest.mark.asyncio
+async def test_streaming_and_exact_64kb_boundary_and_chunked_request():
+    buf = TelemetryBuffer(capacity=64)
+
+    async def raw_asgi(scope, receive, send):
+        chunks = []
+        while True:
+            msg = await receive()
+            if msg["type"] == "http.request":
+                chunks.append(msg.get("body", b""))
+                if not msg.get("more_body", False):
+                    break
+        await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"text/plain")]})
+        await send({"type": "http.response.body", "body": b"a" * 32_768, "more_body": True})
+        await send({"type": "http.response.body", "body": b"b" * 32_768, "more_body": True})
+        await send({"type": "http.response.body", "body": b"", "more_body": False})
+
+    middleware = ArgusASGIMiddleware(raw_asgi, buffer=buf, enable_exporter=False)
+
+    req_messages = iter(
+        [
+            {"type": "http.request", "body": b"part1-", "more_body": True},
+            {"type": "http.request", "body": b"part2", "more_body": False},
+        ]
+    )
+    sent = []
+
+    async def receive():
+        return next(req_messages)
+
+    async def send(msg):
+        sent.append(msg)
+
+    await middleware({"type": "http", "method": "POST", "path": "/stream", "headers": []}, receive, send)
+    assert len(sent) == 4
+    ev = buf.drain_to(1)[0]
+    assert ev.request_payload == b"part1-part2"
+    assert len(ev.response_payload) == 65_536
+    assert ev.payload_truncated is False
+
+
+@pytest.mark.asyncio
+async def test_truncated_request_still_captures_response_and_ignores_extra_req_chunks():
+    buf = TelemetryBuffer(capacity=16)
+
+    async def raw_asgi(scope, receive, send):
+        while True:
+            msg = await receive()
+            if msg["type"] == "http.request" and not msg.get("more_body", False):
+                break
+        await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"application/json")]})
+        await send({"type": "http.response.body", "body": b'{"ok":true}', "more_body": False})
+
+    middleware = ArgusASGIMiddleware(
+        raw_asgi,
+        buffer=buf,
+        config=SensorConfig(max_payload_bytes=16, enable_exporter=False),
+    )
+    req_messages = iter(
+        [
+            {"type": "http.request", "body": b"0123456789abcdefghij", "more_body": True},
+            {"type": "http.request", "body": b"tail-ignored", "more_body": False},
+        ]
+    )
+
+    async def receive():
+        return next(req_messages)
+
+    async def send(msg):
+        return None
+
+    await middleware({"type": "http", "method": "POST", "path": "/cap", "headers": []}, receive, send)
+    ev = buf.drain_to(1)[0]
+    assert ev.request_payload == b"0123456789abcdef"
+    assert ev.response_payload == b'{"ok":true}'
+    assert ev.payload_truncated is True
+
+
+@pytest.mark.asyncio
+async def test_app_exception_and_cancellation_preserved_and_receive_send_isolated():
+    buf = TelemetryBuffer(capacity=64)
+
+    async def crashing_app(scope, receive, send):
+        await receive()
+        if scope["path"] == "/crash":
+            raise ValueError("host app error")
+        raise asyncio.CancelledError()
+
+    middleware = ArgusASGIMiddleware(crashing_app, buffer=buf, enable_exporter=False)
+
+    async def weird_receive():
+        return {"type": "http.request", "body": 12345, "more_body": False}  # malformed non-bytes body
+
+    async def noop_send(msg):
+        return None
+
+    with pytest.raises(ValueError, match="host app error"):
+        await middleware({"type": "http", "method": "GET", "path": "/crash", "headers": []}, weird_receive, noop_send)
+
+    with pytest.raises(asyncio.CancelledError):
+        await middleware({"type": "http", "method": "GET", "path": "/cancel", "headers": []}, weird_receive, noop_send)
+
+    events = buf.drain_to(10)
+    assert len(events) == 2
+    assert events[0].response_status == 500
+    assert events[1].response_status == 499
+
+
+@pytest.mark.asyncio
+async def test_lifespan_starts_and_stops_exporter_and_tracks_stats():
+    class SpyExporter:
+        def __init__(self):
+            self.started = 0
+            self.stopped = 0
+
+        def ensure_started(self):
+            self.started += 1
+
+        async def stop(self):
+            self.stopped += 1
+
+    async def lifespan_app(scope, receive, send):
+        if scope["type"] == "lifespan":
+            while True:
+                msg = await receive()
+                if msg["type"] == "lifespan.startup":
+                    await send({"type": "lifespan.startup.complete"})
+                elif msg["type"] == "lifespan.shutdown":
+                    await send({"type": "lifespan.shutdown.complete"})
+                    return
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    buf = TelemetryBuffer(capacity=64)
+    spy = SpyExporter()
+    middleware = ArgusASGIMiddleware(
+        lifespan_app,
+        buffer=buf,
+        exporter=spy,
+        enable_exporter=True,
+        privacy=PrivacyPolicy.minimal(),
+    )
+
+    life_msgs = iter([{"type": "lifespan.startup"}, {"type": "lifespan.shutdown"}])
+    life_sent = []
+
+    async def life_recv():
+        return next(life_msgs)
+
+    async def life_send(msg):
+        life_sent.append(msg)
+
+    await middleware({"type": "lifespan"}, life_recv, life_send)
+    assert spy.started == 1
+    assert spy.stopped == 1
+    assert [m["type"] for m in life_sent] == ["lifespan.startup.complete", "lifespan.shutdown.complete"]
+
+    stats = middleware.get_stats()
+    assert stats.requests_observed == 0
