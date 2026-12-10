@@ -1,0 +1,14 @@
+# Local build and coverage output
+/build/
+/dist/
+*.whl
+.coverage*
+/htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Internal working notes superseded by the V1 freeze report
+/docs/PYTHON_AUDIT.md
+/docs/PYTHON_BRM_ROADMAP.md
+/docs/PYTHON_IMPLEMENTATION_REPORT.md
+/docs/PYTHON_INTEGRATION_STATUS.md
