@@ -1,12 +1,19 @@
-"""Deterministic PII detectors with Luhn credit card verification."""
+"""Deterministic PII detectors with Luhn credit card verification and low false positives."""
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Callable
+from typing import Callable, Iterator, Literal
 
-from argus_python.scanners.models import FindingCategory, SecurityFinding, Severity, mask_value
+from argus_python.scanners.models import FindingCategory, SecurityFinding, Severity, mask_value, spans_overlap
+
+_CARD_IIN_PREFIXES = ("2", "3", "4", "5", "6", "8")
+_DIGIT_OR_HYPHEN = frozenset("0123456789-")
+_PHONE_BLOCK_CHARS = frozenset("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-")
+_EMAIL_BLOCK_CHARS = frozenset("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz._%+-")
+
+BoundaryMode = Literal["digit_hyphen", "alnum", "email", "phone", "phone_plus"]
 
 
 def luhn_valid(digits: str) -> bool:
@@ -26,64 +33,141 @@ def luhn_valid(digits: str) -> bool:
     return total % 10 == 0
 
 
+def _is_likely_payment_card(raw: str) -> bool:
+    clean = re.sub(r"\D", "", raw)
+    if not luhn_valid(clean):
+        return False
+    # Reject bare 13-19 digit epoch-like numbers starting with 1 unless formatted with separators
+    if clean[0] not in _CARD_IIN_PREFIXES and ("-" not in raw and " " not in raw):
+        return False
+    return True
+
+
+def _is_valid_bare_or_sep_phone(raw: str) -> bool:
+    if len(raw) == 10 and raw.isdigit():
+        return raw[0] in "23456789" and raw[3] in "23456789"
+    return True
+
+
+def _passes_boundary(text: str, start: int, end: int, mode: BoundaryMode) -> bool:
+    prev_ch = text[start - 1] if start > 0 else ""
+    next_ch = text[end] if end < len(text) else ""
+    if mode == "digit_hyphen":
+        return prev_ch not in _DIGIT_OR_HYPHEN and next_ch not in _DIGIT_OR_HYPHEN
+    if mode == "alnum":
+        return (not prev_ch or not prev_ch.isalnum()) and (not next_ch or not next_ch.isalnum())
+    if mode == "email":
+        return prev_ch not in _EMAIL_BLOCK_CHARS and next_ch not in _EMAIL_BLOCK_CHARS
+    if mode == "phone_plus":
+        return (prev_ch not in _PHONE_BLOCK_CHARS and prev_ch != "+") and (
+            not next_ch or (not next_ch.isalnum() and next_ch != "_")
+        )
+    return prev_ch not in _PHONE_BLOCK_CHARS and next_ch not in _PHONE_BLOCK_CHARS
+
+
 @dataclass(frozen=True, slots=True)
 class PiiRule:
     pattern: re.Pattern[str]
     description: str
     severity: Severity
+    boundary: BoundaryMode
     validator: Callable[[str], bool] | None = None
+    required_char: str | None = None
 
 
 PII_RULES: tuple[PiiRule, ...] = (
     PiiRule(
-        re.compile(r"\b(?:\d[ -]*?){13,19}\b"),
+        re.compile(r"\d{4}(?:[ -]?\d){9,15}"),
         "Payment Card Number (Luhn-Verified)",
         Severity.HIGH,
-        validator=luhn_valid,
+        boundary="digit_hyphen",
+        validator=_is_likely_payment_card,
     ),
     PiiRule(
-        re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
-        "Email Address",
-        Severity.MEDIUM,
-    ),
-    PiiRule(
-        re.compile(r"\b[A-Z]{5}[0-9]{4}[A-Z]\b"),
-        "Indian PAN Identifier",
-        Severity.HIGH,
-    ),
-    PiiRule(
-        re.compile(r"\b[2-9][0-9]{3}[ -]?[0-9]{4}[ -]?[0-9]{4}\b"),
-        "Indian Aadhaar Number",
-        Severity.HIGH,
-    ),
-    PiiRule(
-        re.compile(r"\b\d{3}-\d{2}-\d{4}\b"),
+        re.compile(r"(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}"),
         "US Social Security Number (SSN)",
         Severity.HIGH,
+        boundary="digit_hyphen",
+        required_char="-",
     ),
     PiiRule(
-        re.compile(r"(?:\+?\d{1,3}[ -]?)?\(?\d{3}\)?[ -]?\d{3}[ -]?\d{4}\b"),
+        re.compile(r"[A-Z]{5}[0-9]{4}[A-Z]"),
+        "Indian PAN Identifier",
+        Severity.HIGH,
+        boundary="alnum",
+    ),
+    PiiRule(
+        re.compile(r"[2-9]\d{3}(?:[ -]\d{4}[ -]\d{4}|\d{8})"),
+        "Indian Aadhaar Number",
+        Severity.HIGH,
+        boundary="digit_hyphen",
+    ),
+    PiiRule(
+        re.compile(
+            r"[A-Za-z0-9._%+-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\.[A-Za-z]{2,24}"
+        ),
+        "Email Address",
+        Severity.MEDIUM,
+        boundary="email",
+        required_char="@",
+    ),
+    PiiRule(
+        re.compile(r"\+\d{1,3}[ .-]?(?:\(\d{2,4}\)|\d{2,4})[ .-]?\d{3,4}[ .-]?\d{4}"),
         "Phone Number",
         Severity.LOW,
+        boundary="phone_plus",
+        required_char="+",
+    ),
+    PiiRule(
+        re.compile(r"\(\d{3}\)[ .-]?\d{3}[ .-]?\d{4}"),
+        "Phone Number",
+        Severity.LOW,
+        boundary="phone",
+        required_char="(",
+    ),
+    PiiRule(
+        re.compile(r"\d{3}(?:[ .-]\d{3}[ .-]\d{4}|\d{2}[ .-]\d{5}|\d{7})"),
+        "Phone Number",
+        Severity.LOW,
+        boundary="phone",
+        validator=_is_valid_bare_or_sep_phone,
     ),
 )
 
 
-def scan_pii(text: str) -> list[SecurityFinding]:
+def iter_pii_matches(
+    text: str,
+    *,
+    excluded_spans: list[tuple[int, int]] | None = None,
+) -> Iterator[tuple[int, int, SecurityFinding]]:
+    """Yields non-overlapping (start, end, SecurityFinding) matches in rule priority order."""
     if not text:
-        return []
-    findings: list[SecurityFinding] = []
+        return
+    occupied: list[tuple[int, int]] = list(excluded_spans) if excluded_spans else []
     for rule in PII_RULES:
+        if rule.required_char and rule.required_char not in text:
+            continue
         for match in rule.pattern.finditer(text):
+            start, end = match.start(), match.end()
+            if not _passes_boundary(text, start, end, rule.boundary):
+                continue
+            if spans_overlap(start, end, occupied):
+                continue
             raw = match.group(0).strip()
             if rule.validator and not rule.validator(raw):
                 continue
-            findings.append(
+            occupied.append((start, end))
+            yield (
+                start,
+                end,
                 SecurityFinding(
                     category=FindingCategory.PII_LEAK,
                     description=rule.description,
                     matched_sample=mask_value(raw, 2, 4),
                     severity=rule.severity,
-                )
+                ),
             )
-    return findings
+
+
+def scan_pii(text: str) -> list[SecurityFinding]:
+    return [finding for _, _, finding in iter_pii_matches(text)]

@@ -1,8 +1,14 @@
 import time
 
 from argus_python.scanners.entropy import shannon_entropy, scan_high_entropy
-from argus_python.scanners.inspector import FindingCategory, PayloadInspector, Severity
-from argus_python.scanners.pii import luhn_valid
+from argus_python.scanners.inspector import (
+    FindingCategory,
+    InspectionPolicy,
+    PayloadInspector,
+    Severity,
+)
+from argus_python.scanners.pii import luhn_valid, scan_pii
+from argus_python.scanners.secrets import scan_secrets
 
 
 def test_shannon_entropy_distinguishes_random_tokens_from_prose():
@@ -67,3 +73,85 @@ def test_inspector_infers_json_schema_and_runs_under_1ms():
         inspector.inspect(payload)
     avg_ms = ((time.perf_counter_ns() - start) / 100) / 1_000_000
     assert avg_ms < 1.0
+
+
+def test_inspector_eliminates_duplicate_entropy_and_overlapping_pii_findings():
+    inspector = PayloadInspector()
+    dummy_stripe = "sk" + "_live_dummy_test_sample_token_998124"
+    dummy_db = "postgresql://svc_user:sup3rS3cretPass!@db.internal.local/orders"
+    payload = (
+        '{"stripe":"'
+        + dummy_stripe
+        + '","db":"'
+        + dummy_db
+        + '","card":"4532-0151-1283-0366"}'
+    ).encode("utf-8")
+
+    report = inspector.inspect(payload)
+    descriptions = [f.description for f in report.findings]
+    # Stripe key must not also be emitted as a High-Entropy Secret Token
+    assert descriptions.count("Stripe API Key") == 1
+    assert "High-Entropy Secret Token" not in descriptions
+    # DB connection string must not emit an overlapping Email Address finding
+    assert "Database Connection String with Credentials" in descriptions
+    assert "Email Address" not in descriptions
+    # Card number must not emit an overlapping Phone Number finding
+    assert "Payment Card Number (Luhn-Verified)" in descriptions
+    assert "Phone Number" not in descriptions
+
+
+def test_pii_and_entropy_reduce_false_positives_on_timestamps_paths_and_identifiers():
+    # Epoch seconds, epoch ms, invalid SSN area, REST URL paths, camelCase names
+    clean_payload = (
+        '{"timestamp_epoch_ms":1765380000123,"created_ts":1765380000,'
+        '"route":"/api/v1/orders/ord_998124/items","handler":"DefaultPayloadInspector",'
+        '"invalid_ssn":"000-12-3456","bad_ssn":"900-11-2222","uuid":"550e8400-e29b-41d4-a716-446655440000"}'
+    ).encode("utf-8")
+
+    report = PayloadInspector().inspect(clean_payload)
+    assert report.has_leaks is False
+    assert report.findings == ()
+
+
+def test_pii_catches_real_formats_and_masks_pan_safely():
+    payload = "call +1-415-555-2671 or ssn 123-45-6789 pan ABCDE1234F aadhaar 2345 6789 0123"
+    findings = scan_pii(payload)
+    descs = {f.description for f in findings}
+    assert "Phone Number" in descs
+    assert "US Social Security Number (SSN)" in descs
+    assert "Indian PAN Identifier" in descs
+    assert "Indian Aadhaar Number" in descs
+    for f in findings:
+        assert "123-45-6789" not in f.matched_sample
+        assert "ABCDE1234F" not in f.matched_sample
+        assert "6789" not in f.matched_sample or f.matched_sample.startswith("***") or "..." in f.matched_sample
+
+
+def test_inspector_respects_bounds_and_policy_and_unicode():
+    policy = InspectionPolicy(
+        scan_pii=False,
+        max_inspect_bytes=256,
+        max_findings=2,
+    )
+    inspector = PayloadInspector(policy=policy)
+    dummy_gh = "ghp_" + "1234567890abcdef1234567890abcdef1234"
+    dummy_aws = "AKIA" + "1234567890ABCDEF"
+    dummy_google = "AIza" + "1234567890abcdef1234567890abcdef123"
+    text = f"email a@b.com {dummy_gh} {dummy_aws} {dummy_google} " + ("🚀" * 200)
+    report = inspector.inspect(text.encode("utf-8"))
+    assert report.inspection_truncated is True
+    assert len(report.findings) <= 2
+    assert all(f.category == FindingCategory.SECRET_LEAK for f in report.findings)
+
+
+def test_secrets_catches_extended_patterns():
+    dummy_sts = "ASIA" + "1234567890ABCDEF"
+    dummy_pat = "github_pat_" + "1234567890abcdef12345678"
+    findings = scan_secrets(f"sts={dummy_sts} pat={dummy_pat}")
+    assert len(findings) == 2
+
+
+
+def test_comma_separated_counts_are_not_phone_numbers():
+    report = PayloadInspector().inspect(b"[415,555,1234]")
+    assert not any(f.description == "Phone Number" for f in report.findings)

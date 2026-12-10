@@ -1,9 +1,11 @@
-"""Shared scanner domain types and safe masking utilities."""
+"""Shared scanner domain types, inspection policy, and safe masking utilities."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+
+from argus_python.privacy import mask_sensitive_value
 
 
 class FindingCategory(str, Enum):
@@ -27,14 +29,37 @@ class SecurityFinding:
 
 
 @dataclass(frozen=True, slots=True)
+class InspectionPolicy:
+    """Configurable policy bounding local passive payload inspection."""
+
+    scan_secrets: bool = True
+    scan_pii: bool = True
+    scan_entropy: bool = True
+    infer_schema: bool = True
+    min_entropy: float = 4.3
+    max_inspect_bytes: int = 65_536
+    max_findings: int = 100
+    max_schema_depth: int = 32
+    deduplicate: bool = True
+
+
+@dataclass(frozen=True, slots=True)
 class InspectionReport:
     has_leaks: bool
     findings: tuple[SecurityFinding, ...]
     inferred_schema: dict[str, object]
+    inspection_truncated: bool = False
+    findings_suppressed: int = 0
 
 
 def mask_value(raw: str, prefix: int = 4, suffix: int = 4) -> str:
     """Masks sensitive strings so raw Secrets or PII never appear in alerts."""
-    if len(raw) <= prefix + suffix:
-        return "***"
-    return f"{raw[:prefix]}...{raw[-suffix:]}"
+    return mask_sensitive_value(raw, prefix=prefix, suffix=suffix)
+
+
+def spans_overlap(start: int, end: int, occupied: list[tuple[int, int]]) -> bool:
+    """Returns True if [start, end) overlaps any previously accepted span."""
+    for occ_start, occ_end in occupied:
+        if start < occ_end and occ_start < end:
+            return True
+    return False
