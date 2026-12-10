@@ -6,6 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "argus-python"
 version = "0.1.0"
 description = "Argus in-process ASGI Runtime Sensor, PII/Secret Entropy Scanners, and local Collector stub"
+readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "httpx>=0.27.0",
@@ -27,6 +28,11 @@ dev = [
 where = ["."]
 include = ["argus_python*"]
 
+[tool.setuptools.package-data]
+argus_python = ["py.typed"]
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["."]
 testpaths = ["tests"]
