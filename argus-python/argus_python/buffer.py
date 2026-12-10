@@ -1,39 +1,78 @@
-"""Bounded, non-blocking telemetry ring buffer preserving zero-blocking invariants."""
+"""Bounded, non-waiting telemetry FIFO buffer with slot and byte-budget limits.
+
+Producers try the mutex once and drop on contention. Consumers and snapshots
+may wait for the mutex. This is not a lock-free data structure.
+"""
 
 from __future__ import annotations
 
 import threading
+from itertools import count
 from collections import deque
 from typing import Generic, TypeVar
 
 T = TypeVar("T")
 
 DEFAULT_BUFFER_CAPACITY = 16_384
+DEFAULT_MAX_BUFFER_BYTES = 64 * 1024 * 1024  # 64 MiB payload cap
+
+
+def _estimate_item_bytes(item: object) -> int:
+    payload_bytes = getattr(item, "payload_bytes_total", None)
+    if isinstance(payload_bytes, int):
+        return max(0, payload_bytes)
+    if isinstance(item, memoryview):
+        return item.nbytes
+    if isinstance(item, (bytes, bytearray)):
+        return len(item)
+    return 0
 
 
 class TelemetryBuffer(Generic[T]):
-    """Fixed-capacity FIFO buffer that drops events immediately when saturated."""
+    """Fixed-capacity, byte-bounded FIFO buffer that drops events immediately when saturated."""
 
-    def __init__(self, capacity: int = DEFAULT_BUFFER_CAPACITY) -> None:
+    def __init__(
+        self,
+        capacity: int = DEFAULT_BUFFER_CAPACITY,
+        *,
+        max_bytes: int | None = DEFAULT_MAX_BUFFER_BYTES,
+    ) -> None:
         if capacity <= 0 or (capacity & (capacity - 1)) != 0:
             raise ValueError(f"Ring buffer capacity must be a positive power of two: {capacity}")
+        if max_bytes is not None and max_bytes <= 0:
+            raise ValueError(f"max_bytes must be positive or None: {max_bytes}")
         self._capacity = capacity
-        self._entries: deque[T] = deque()
+        self._max_bytes = max_bytes
+        self._entries: deque[tuple[T, int]] = deque()
         self._lock = threading.Lock()
+        self._current_bytes = 0
         self._published_count = 0
-        self._dropped_events_total = 0
+        self._contention_drops = count()
+        self._counter_reads = 0
+        self._capacity_drops_total = 0
+        self._byte_budget_drops_total = 0
 
     def offer(self, event: T) -> bool:
-        """Non-blocking publish; drops and increments dropped_events_total if full."""
+        """Non-waiting publish; drops immediately if slot capacity or byte budget is exceeded."""
         if event is None:
             raise ValueError("event must not be None")
-        with self._lock:
+        item_bytes = _estimate_item_bytes(event)
+        if not self._lock.acquire(blocking=False):
+            next(self._contention_drops)
+            return False
+        try:
             if len(self._entries) >= self._capacity:
-                self._dropped_events_total += 1
+                self._capacity_drops_total += 1
                 return False
-            self._entries.append(event)
+            if self._max_bytes is not None and (self._current_bytes + item_bytes) > self._max_bytes:
+                self._byte_budget_drops_total += 1
+                return False
+            self._entries.append((event, item_bytes))
+            self._current_bytes += item_bytes
             self._published_count += 1
             return True
+        finally:
+            self._lock.release()
 
     def drain_to(self, max_elements: int) -> list[T]:
         """Drains up to max_elements in FIFO order."""
@@ -42,8 +81,17 @@ class TelemetryBuffer(Generic[T]):
         drained: list[T] = []
         with self._lock:
             while self._entries and len(drained) < max_elements:
-                drained.append(self._entries.popleft())
+                item, item_bytes = self._entries.popleft()
+                self._current_bytes = max(0, self._current_bytes - item_bytes)
+                drained.append(item)
         return drained
+
+    def clear(self) -> int:
+        """Clears all buffered items and resets current_bytes, returning removed count."""
+        with self._lock:
+            removed, self._entries = self._entries, deque()
+            self._current_bytes = 0
+        return len(removed)
 
     def size(self) -> int:
         with self._lock:
@@ -54,11 +102,41 @@ class TelemetryBuffer(Generic[T]):
         return self._capacity
 
     @property
+    def max_bytes(self) -> int | None:
+        return self._max_bytes
+
+    @property
+    def current_bytes(self) -> int:
+        with self._lock:
+            return self._current_bytes
+
+    @property
     def published_count(self) -> int:
         with self._lock:
             return self._published_count
 
     @property
+    def capacity_drops_total(self) -> int:
+        with self._lock:
+            return self._capacity_drops_total
+
+    @property
+    def byte_budget_drops_total(self) -> int:
+        with self._lock:
+            return self._byte_budget_drops_total
+
+    @property
+    def contention_drops_total(self) -> int:
+        with self._lock:
+            return self._read_contention_drops()
+
+    def _read_contention_drops(self) -> int:
+        # next() is atomic on CPython. Discount the ticks used by serialized readers.
+        drops = next(self._contention_drops) - self._counter_reads
+        self._counter_reads += 1
+        return drops
+
+    @property
     def dropped_events_total(self) -> int:
         with self._lock:
-            return self._dropped_events_total
+            return self._capacity_drops_total + self._byte_budget_drops_total + self._read_contention_drops()
