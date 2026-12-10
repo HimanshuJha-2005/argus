@@ -26,3 +26,29 @@ def test_circuit_breaker_opens_after_50_consecutive_failures():
     # Success closes circuit
     cb.record_success()
     assert cb.in_bypass_mode is False
+
+
+def test_circuit_breaker_rearms_cooldown_if_half_open_probe_fails():
+    now = [100.0]
+    cb = CircuitBreaker(failure_threshold=2, cooldown_seconds=30.0, clock=lambda: now[0])
+
+    assert cb.state == "CLOSED"
+    cb.record_failure()
+    cb.record_failure()
+    assert cb.state == "OPEN"
+    assert cb.allow_request() is False
+
+    now[0] += 30.0
+    assert cb.state == "HALF_OPEN"
+    assert cb.allow_request() is True
+
+    # Probe fails -> must re-arm cooldown for another 30 seconds
+    cb.record_failure()
+    assert cb.state == "OPEN"
+    assert cb.allow_request() is False
+    now[0] += 29.0
+    assert cb.allow_request() is False
+    now[0] += 1.0
+    assert cb.allow_request() is True
+    cb.record_success()
+    assert cb.state == "CLOSED"
