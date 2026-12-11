@@ -9,7 +9,9 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -80,8 +82,63 @@ class DispatcherServletAdviceTest {
         assertThat(tx.path()).isEqualTo("/actuator/health");
     }
 
+    @Test
+    @DisplayName("Should redact sensitive headers, extract principal, and capture bounded payloads")
+    void shouldRedactSensitiveHeadersAndCaptureBoundedPayloads() {
+        Map<String, Object> attributes = Map.of(
+                DispatcherServletAdvice.BEST_MATCHING_PATTERN_ATTR, "/api/v1/users/{id}"
+        );
+        Map<String, String> reqHeaders = Map.of(
+                "Authorization", "Bearer super-secret-jwt",
+                "X-Api-Key", "raw-secret-key",
+                "Content-Type", "application/json",
+                "X-Principal-Id", "usr_alice",
+                "X-Principal-Roles", "ADMIN,USER"
+        );
+        Map<String, String> respHeaders = Map.of(
+                "Set-Cookie", "session=xyz",
+                "Content-Type", "application/json"
+        );
+
+        HttpServletRequest req = createFakeRequest("POST", "/api/v1/users/usr_alice", attributes, reqHeaders);
+        HttpServletResponse resp = createFakeResponse(201, respHeaders);
+        byte[] bodyBytes = "{\"ok\":true}".getBytes(StandardCharsets.UTF_8);
+
+        DispatcherServletAdvice.emitCaptured(
+                System.nanoTime() - 500_000L,
+                req,
+                resp,
+                "{\"name\":\"Alice\"}".getBytes(StandardCharsets.UTF_8),
+                bodyBytes,
+                false
+        );
+
+        List<CapturedTransaction> drained = new ArrayList<>();
+        ringBuffer.drainTo(drained::add, 10);
+        assertThat(drained).hasSize(1);
+
+        CapturedTransaction tx = drained.getFirst();
+        assertThat(tx.principalId()).isEqualTo("usr_alice");
+        assertThat(tx.roles()).containsExactly("ADMIN", "USER");
+        assertThat(tx.requestHeaders().get("authorization")).isEqualTo("[REDACTED]");
+        assertThat(tx.requestHeaders().get("x-api-key")).isEqualTo("[REDACTED]");
+        assertThat(tx.requestHeaders().get("content-type")).isEqualTo("application/json");
+        assertThat(tx.responseHeaders().get("set-cookie")).isEqualTo("[REDACTED]");
+        assertThat(tx.responsePayload()).isEqualTo(bodyBytes);
+        assertThat(tx.payloadTruncated()).isFalse();
+    }
+
     // Helper dynamic proxies for lightweight servlet test fakes (no heavy servlet container needed)
     private static HttpServletRequest createFakeRequest(String method, String uri, Map<String, Object> attributes) {
+        return createFakeRequest(method, uri, attributes, Map.of());
+    }
+
+    private static HttpServletRequest createFakeRequest(
+            String method,
+            String uri,
+            Map<String, Object> attributes,
+            Map<String, String> headers
+    ) {
         return (HttpServletRequest) Proxy.newProxyInstance(
                 HttpServletRequest.class.getClassLoader(),
                 new Class<?>[]{HttpServletRequest.class},
@@ -89,17 +146,25 @@ class DispatcherServletAdviceTest {
                     case "getMethod" -> method;
                     case "getRequestURI" -> uri;
                     case "getAttribute" -> attributes.get(args[0]);
+                    case "getHeaderNames" -> Collections.enumeration(headers.keySet());
+                    case "getHeader" -> headers.get(args[0]);
                     default -> null;
                 }
         );
     }
 
     private static HttpServletResponse createFakeResponse(int status) {
+        return createFakeResponse(status, Map.of());
+    }
+
+    private static HttpServletResponse createFakeResponse(int status, Map<String, String> headers) {
         return (HttpServletResponse) Proxy.newProxyInstance(
                 HttpServletResponse.class.getClassLoader(),
                 new Class<?>[]{HttpServletResponse.class},
                 (proxy, methodObj, args) -> switch (methodObj.getName()) {
                     case "getStatus" -> status;
+                    case "getHeaderNames" -> headers.keySet();
+                    case "getHeader" -> headers.get(args[0]);
                     default -> null;
                 }
         );
