@@ -9,25 +9,36 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
  * Non-blocking background exporter that drains the ring buffer and ships
- * TelemetryEvent batches to the local Argus Collector over loopback HTTP.
+ * canonical 14-field TelemetryEvent batches to the local Argus Collector over loopback HTTP.
+ * Includes a half-open circuit breaker (50 failures -> 60s bypass cooldown).
  */
 public final class LoopbackCollectorExporter {
 
     public static final String DEFAULT_COLLECTOR_URL = "http://127.0.0.1:4319/v1/telemetry";
     private static final int MAX_BATCH_SIZE = 100;
     private static final long POLL_INTERVAL_MS = 50L;
+    private static final int FAILURE_THRESHOLD = 50;
+    private static final long COOLDOWN_NANOS = 60_000_000_000L;
 
     private final TelemetryRingBuffer<CapturedTransaction> ringBuffer;
     private final URI collectorUri;
     private final String serviceName;
+    private final String producerId;
     private final HttpClient httpClient;
     private volatile boolean running = false;
     private Thread workerThread;
+
+    private int consecutiveFailures = 0;
+    private long circuitOpenedAtNanos = 0L;
+    private boolean bypassOpen = false;
+    private long exportFailedEventsTotal = 0L;
 
     public LoopbackCollectorExporter(
             TelemetryRingBuffer<CapturedTransaction> ringBuffer,
@@ -37,9 +48,14 @@ public final class LoopbackCollectorExporter {
         this.ringBuffer = ringBuffer;
         this.collectorUri = URI.create(collectorUrl);
         this.serviceName = serviceName;
+        this.producerId = "java-" + ProcessHandle.current().pid();
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofMillis(500))
                 .build();
+    }
+
+    public boolean isInBypassMode() {
+        return bypassOpen && (System.nanoTime() - circuitOpenedAtNanos) < COOLDOWN_NANOS;
     }
 
     public synchronized void start() {
@@ -75,6 +91,10 @@ public final class LoopbackCollectorExporter {
     }
 
     public boolean flushOnce(List<CapturedTransaction> batch) {
+        if (bypassOpen && (System.nanoTime() - circuitOpenedAtNanos) < COOLDOWN_NANOS) {
+            return false;
+        }
+
         batch.clear();
         int drained = ringBuffer.drainTo(batch::add, MAX_BATCH_SIZE);
         if (drained == 0) {
@@ -89,18 +109,37 @@ public final class LoopbackCollectorExporter {
                     .POST(HttpRequest.BodyPublishers.ofString(jsonPayload, StandardCharsets.UTF_8))
                     .build();
             HttpResponse<Void> response = httpClient.send(request, HttpResponse.BodyHandlers.discarding());
-            return response.statusCode() >= 200 && response.statusCode() < 300;
-        } catch (Exception ignored) {
+            if (response.statusCode() >= 200 && response.statusCode() < 300) {
+                consecutiveFailures = 0;
+                bypassOpen = false;
+                return true;
+            }
+            recordFailure(batch.size());
             return false;
+        } catch (Exception ignored) {
+            recordFailure(batch.size());
+            return false;
+        }
+    }
+
+    private void recordFailure(int eventCount) {
+        exportFailedEventsTotal += eventCount;
+        consecutiveFailures++;
+        if (consecutiveFailures >= FAILURE_THRESHOLD) {
+            bypassOpen = true;
+            circuitOpenedAtNanos = System.nanoTime();
         }
     }
 
     String toBatchJson(List<CapturedTransaction> events, long droppedTotal) {
         long nowMs = System.currentTimeMillis();
-        StringBuilder sb = new StringBuilder(512);
+        Base64.Encoder b64 = Base64.getEncoder();
+        StringBuilder sb = new StringBuilder(1024);
         sb.append("{\"service\":\"").append(escapeJson(serviceName)).append('"')
           .append(",\"runtime\":\"java-21-bytebuddy\"")
+          .append(",\"producer_id\":\"").append(escapeJson(producerId)).append('"')
           .append(",\"dropped_events_total\":").append(droppedTotal)
+          .append(",\"export_failed_events_total\":").append(exportFailedEventsTotal)
           .append(",\"events\":[");
 
         for (int i = 0; i < events.size(); i++) {
@@ -113,14 +152,59 @@ public final class LoopbackCollectorExporter {
               .append(",\"route_template\":\"").append(escapeJson(tx.routeTemplate())).append('"')
               .append(",\"path\":\"").append(escapeJson(tx.path())).append('"')
               .append(",\"response_status\":").append(tx.statusCode())
+              .append(",\"principal_id\":\"").append(escapeJson(tx.principalId())).append('"')
+              .append(",\"roles\":");
+            appendStringArray(sb, tx.roles());
+            sb.append(",\"request_headers\":");
+            appendStringMap(sb, tx.requestHeaders());
+            sb.append(",\"response_headers\":");
+            appendStringMap(sb, tx.responseHeaders());
+            sb.append(",\"request_payload\":\"")
+              .append(tx.requestPayload().length == 0 ? "" : b64.encodeToString(tx.requestPayload()))
+              .append("\",\"response_payload\":\"")
+              .append(tx.responsePayload().length == 0 ? "" : b64.encodeToString(tx.responsePayload()))
+              .append("\",\"payload_truncated\":").append(tx.payloadTruncated())
               .append('}');
         }
         sb.append("]}");
         return sb.toString();
     }
 
+    private static void appendStringArray(StringBuilder sb, List<String> items) {
+        sb.append('[');
+        for (int i = 0; i < items.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append('"').append(escapeJson(items.get(i))).append('"');
+        }
+        sb.append(']');
+    }
+
+    private static void appendStringMap(StringBuilder sb, Map<String, String> map) {
+        sb.append('{');
+        boolean first = true;
+        for (Map.Entry<String, String> entry : map.entrySet()) {
+            if (!first) sb.append(',');
+            first = false;
+            sb.append('"').append(escapeJson(entry.getKey())).append("\":\"")
+              .append(escapeJson(entry.getValue())).append('"');
+        }
+        sb.append('}');
+    }
+
     private static String escapeJson(String value) {
         if (value == null) return "";
-        return value.replace("\\", "\\\\").replace("\"", "\\\"");
+        StringBuilder out = new StringBuilder(value.length());
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            switch (c) {
+                case '\\' -> out.append("\\\\");
+                case '"' -> out.append("\\\"");
+                case '\n' -> out.append("\\n");
+                case '\r' -> out.append("\\r");
+                case '\t' -> out.append("\\t");
+                default -> out.append(c);
+            }
+        }
+        return out.toString();
     }
 }
