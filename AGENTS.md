@@ -1,6 +1,6 @@
 # Agent Alignment Guide: Argus
 
-This file governs how all AI agents (running for Himanshu, Vansh, or Koustav) must operate within this repository.
+This file governs how all AI agents operate within this repository.
 
 ---
 
@@ -26,19 +26,18 @@ Agents working in this codebase **must** use canonical domain terminology:
 
 ```
 ┌────────────────────────────────────────────────────────┐
-│ Himanshu (CTO / Systems)                               │
-│ • Scope: `argus-agent` (Java 21 ByteBuddy Agent)       │
+│ Systems & Core Runtime                                 │
+│ • Scope: `argus-agent` (Java 21 ByteBuddy Sensor)      │
 │ • Scope: `argus-core` (Ring Buffer, Collector Engine)  │
 ├────────────────────────────────────────────────────────┤
-│ Vansh (Head of Product & Data)                         │
+│ Python Runtime, Scanners & UI                          │
 │ • Scope: `argus-python` (FastAPI/ASGI Middleware)      │
 │ • Scope: PII / Secret Entropy Scanners                 │
-│ • Scope: `argus-ui` (React & Interactive Node Graph)   │
+│ • Scope: `argus-ui` (React Dashboard & Inspector)      │
 ├────────────────────────────────────────────────────────┤
-│ Koustav (Head of Growth & DevRel)                      │
+│ Documentation & DevRel                                 │
 │ • Scope: Documentation, Quickstart Guides              │
-│ • Scope: SSIP 2.0 Pitch Decks & Demo Day Materials     │
-│ • Scope: User Interview Scripts & Cold Outreach        │
+│ • Scope: Pitch & Benchmarking Materials                │
 └────────────────────────────────────────────────────────┘
 ```
 
