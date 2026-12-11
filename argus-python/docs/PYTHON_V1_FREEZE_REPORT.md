@@ -1,6 +1,5 @@
 # Argus Python V1 Freeze Report
 
-**Prepared for**: Vansh & Codex (Senior Engineering Review)  
 **Scope**: `argus-python/` (`ArgusASGIMiddleware`, `TelemetryEvent`, `TelemetryBuffer`, `LoopbackExporter`, `PrivacyPolicy`, `SensorConfig`, `PayloadInspector`, `SchemaAccumulator`)  
 **Ownership Boundary**: Strictly confined to `argus-python/`; zero edits to `argus-agent/`, `argus-core/`, `argus-sample/`, `argus-ui/`, `argus_python/collector.py`, or shared specs/docs.
 
@@ -156,13 +155,13 @@ During this final optimization, verification, and V1 feature-freeze cycle, the P
 
 ---
 
-## 12. Outstanding Himanshu Dependencies
+## 12. Shared Collector Integration Boundaries
 
-No new shared dependencies were added; four existing integration points remain documented in [HIMANSHU_DEPENDENCIES.md](./HIMANSHU_DEPENDENCIES.md):
-- `DEP-01`: Multi-observation status-partitioned OpenAPI consumption in Collector (`READY_FOR_INTEGRATION`).
-- `DEP-02`: Multi-worker `producer_id` & drop-cause breakdown in `TelemetryBatchIn` (`BLOCKED_BY_EXTERNAL_DEPENDENCY`).
-- `DEP-03`: Wire metadata distinguishing omitted/minimal bodies from empty `b""` (`BLOCKED_BY_EXTERNAL_DEPENDENCY`).
-- `DEP-04`: Surfacing `InspectionReport.inspection_truncated` / `findings_suppressed` (`READY_FOR_INTEGRATION`).
+Remaining shared Collector integration items:
+- `DEP-01`: Multi-observation status-partitioned OpenAPI consumption in Collector.
+- `DEP-02`: Multi-worker `producer_id` & drop-cause breakdown in `TelemetryBatchIn`.
+- `DEP-03`: Wire metadata distinguishing omitted/minimal bodies from empty `b""`.
+- `DEP-04`: Surfacing `InspectionReport.inspection_truncated` / `findings_suppressed`.
 
 ---
 
