@@ -69,3 +69,131 @@ def test_collector_ingests_detects_leaks_and_synthesizes_openapi():
     spec = client.get("/v1/openapi.json").json()
     assert spec["openapi"] == "3.1.0"
     assert "/api/v1/orders/{order_id}" in spec["paths"]
+
+
+def test_collector_merges_optional_fields_partitions_by_status_and_ignores_truncated_payloads():
+    state = CollectorState()
+    app = create_collector_app(state)
+    client = TestClient(app)
+
+    e1 = TelemetryEvent.create(
+        http_method="GET",
+        route_template="/api/v1/items/{id}",
+        path="/api/v1/items/1",
+        response_status=200,
+        duration_nanos=100_000,
+        response_payload=b'{"id": 1, "note": "alpha"}',
+    )
+    e2 = TelemetryEvent.create(
+        http_method="GET",
+        route_template="/api/v1/items/{id}",
+        path="/api/v1/items/2",
+        response_status=200,
+        duration_nanos=100_000,
+        response_payload=b'{"id": 2, "discount": 5.5}',
+    )
+    e3_err = TelemetryEvent.create(
+        http_method="GET",
+        route_template="/api/v1/items/{id}",
+        path="/api/v1/items/999",
+        response_status=404,
+        duration_nanos=80_000,
+        response_payload=b'{"error": "NOT_FOUND", "code": 404}',
+    )
+    e4_trunc = TelemetryEvent.create(
+        http_method="GET",
+        route_template="/api/v1/items/{id}",
+        path="/api/v1/items/3",
+        response_status=200,
+        duration_nanos=120_000,
+        response_payload=b'{"id": 3, "partial":',
+        payload_truncated=True,
+    )
+
+    client.post(
+        "/v1/telemetry",
+        json={
+            "service": "catalog-svc",
+            "runtime": "python-asgi",
+            "events": [e.to_wire_dict() for e in (e1, e2, e3_err, e4_trunc)],
+        },
+    )
+
+    spec = client.get("/v1/openapi.json").json()
+    responses = spec["paths"]["/api/v1/items/{id}"]["get"]["responses"]
+
+    schema_200 = responses["200"]["content"]["application/json"]["schema"]
+    assert set(schema_200["properties"].keys()) == {"id", "note", "discount"}
+    assert schema_200["required"] == ["id"]
+
+    schema_404 = responses["404"]["content"]["application/json"]["schema"]
+    assert set(schema_404["properties"].keys()) == {"error", "code"}
+
+
+def test_collector_aggregates_drops_additively_per_producer():
+    state = CollectorState()
+    app = create_collector_app(state)
+    client = TestClient(app)
+
+    client.post(
+        "/v1/telemetry",
+        json={
+            "service": "orders-svc",
+            "runtime": "python-asgi",
+            "producer_id": "worker-1",
+            "dropped_events_total": 3,
+            "export_failed_events_total": 1,
+            "events": [],
+        },
+    )
+    client.post(
+        "/v1/telemetry",
+        json={
+            "service": "orders-svc",
+            "runtime": "python-asgi",
+            "producer_id": "worker-2",
+            "dropped_events_total": 5,
+            "export_failed_events_total": 2,
+            "events": [],
+        },
+    )
+
+    topo = client.get("/v1/topology").json()
+    assert topo["kpis"]["dropped_events_total"] == 8
+    assert topo["kpis"]["export_failed_events_total"] == 3
+
+
+def test_collector_surfaces_inspection_truncation_and_suppression_on_alerts():
+    state = CollectorState()
+    app = create_collector_app(state)
+    client = TestClient(app)
+
+    huge_prefix = "x" * 70_000
+    dummy_stripe = "sk" + "_live_dummy_test_sample_token_998124"
+    payload = (dummy_stripe + " " + huge_prefix).encode("utf-8")
+
+    res = client.post(
+        "/v1/telemetry",
+        json={
+            "service": "orders-svc",
+            "runtime": "python-asgi",
+            "events": [
+                {
+                    "event_id": "evt-trunc-1",
+                    "timestamp_epoch_ms": 1_700_000_000_000,
+                    "duration_nanos": 150_000,
+                    "http_method": "GET",
+                    "route_template": "/api/v1/huge",
+                    "path": "/api/v1/huge",
+                    "response_status": 200,
+                    "response_payload": base64.b64encode(payload).decode("ascii"),
+                }
+            ],
+        },
+    )
+    assert res.status_code == 200
+
+    alerts = client.get("/v1/alerts").json()["alerts"]
+    assert len(alerts) >= 1
+    assert alerts[0]["inspection_truncated"] is True
+    assert "findings_suppressed" in alerts[0]
