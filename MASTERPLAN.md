@@ -8,10 +8,10 @@
 - **What It Is**: A developer-first, zero-overhead runtime agent that attaches to backend microservices to passively map living API contracts (OpenAPI 3.1), detect undocumented "shadow APIs", uncover broken object-level authorization (BOLA/IDOR), and flag cleartext secrets or PII leaks in real time.
 - **Form Factor**: Non-intrusive Java bytecode agent (`-javaagent`) and Python ASGI middleware streaming asynchronously to a local, high-throughput collector daemon and interactive web dashboard.
 - **Core Philosophy**: **100% Local-First & Zero AI-Slop**. No sensitive customer payloads ever leave the developer's infrastructure or VPC. Hardcore systems engineering and deterministic security rules replace unreliable LLM hallucinations.
-- **Founding Team**: 
-  - **Himanshu (CTO / Lead Systems Architect)**: Java Agent internals, high-concurrency collector, security rules engine.
-  - **Vansh (Data Science & Visuals Lead)**: Python ASGI agent, PII/secret entropy algorithms, interactive node graph UI.
-  - **Koustav (Growth & Developer Marketing)**: Developer documentation, user interviews, university demo days, outreach to engineering leads.
+- **Roles**:
+  - **Systems Lead**: Java sensor internals, high-concurrency collector, security rules engine.
+  - **Product & Data Lead**: Python ASGI sensor, PII/secret entropy algorithms, web dashboard UI.
+  - **Growth & DevRel Lead**: Developer documentation, user interviews, outreach to engineering leads.
 
 ---
 
@@ -79,11 +79,11 @@ flowchart LR
 > [!IMPORTANT]
 > To protect the startup and satisfy future investors (including YC), all founders must sign an **IP Assignment Agreement** and a standard **4-Year Vesting Schedule with a 1-Year Cliff**.
 
-| Member | Title | Primary Ownership | 90-Day Key Deliverable |
-| :--- | :--- | :--- | :--- |
-| **Himanshu** | Co-Founder & CTO | Java Agent, High-Throughput Collector, Concurrency, Core Security Rules | Working `-javaagent` capturing Spring Boot traffic with `< 1%` CPU overhead |
-| **Vansh** | Co-Founder & Head of Product/Data | Python ASGI Agent, PII Detection Algorithms, Interactive React/Graph UI | FastAPI middleware + Clean local web dashboard at `localhost:4000` |
-| **Koustav** | Co-Founder & Head of Growth | Documentation, Quickstart Guides, Cold Outreach, Pitch Decks, Demo Days | 25 recorded developer user interviews + Parul University grant pitch deck |
+| Role | Primary Ownership | 90-Day Key Deliverable |
+| :--- | :--- | :--- |
+| **Systems Lead** | Java Sensor, High-Throughput Collector, Concurrency, Core Security Rules | Working `-javaagent` capturing Spring Boot traffic cleanly |
+| **Product & Data Lead** | Python ASGI Sensor, PII Detection Algorithms, React Dashboard UI | FastAPI middleware + Clean local web dashboard at `localhost:4000` |
+| **Growth & DevRel Lead** | Documentation, Quickstart Guides, Outreach, Pitch Decks | 25 recorded developer user interviews + grant pitch deck |
 
 ---
 
@@ -129,7 +129,7 @@ graph TD
 ### Quarter 3 (Months 7–9): CI/CD Gating & Early Enterprise Pilots
 * Add CI/CD GitHub Action: Fail pull requests if an endpoint leaks PII or breaks API schemas.
 * Implement BOLA/IDOR heuristic detection rules based on runtime auth contexts.
-* Koustav conducts structured cold outreach to 100 tech leads at fast-growing Indian and global SaaS startups.
+* Conduct structured outreach to 100 tech leads at fast-growing SaaS startups.
 * Close 3-5 friendly design partner startups using the tool in their staging/test environments.
 
 ### Quarter 4 (Months 10–12): YC Application & Commercialization
