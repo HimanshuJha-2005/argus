@@ -63,7 +63,7 @@ async def test_captures_post_request_payload():
     transport = httpx.ASGITransport(app=app)
 
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        res = await client.post("/api/v1/users/usr_12", json={"name": "Vansh", "role": "LEAD"})
+        res = await client.post("/api/v1/users/usr_12", json={"name": "Alice", "role": "LEAD"})
 
     assert res.status_code == 201
     events = buf.drain_to(10)
@@ -71,7 +71,7 @@ async def test_captures_post_request_payload():
     ev = events[0]
     assert ev.http_method == "POST"
     assert ev.route_template == "/api/v1/users/{user_id}"
-    assert b"Vansh" in ev.request_payload
+    assert b"Alice" in ev.request_payload
 
 
 @pytest.mark.asyncio
