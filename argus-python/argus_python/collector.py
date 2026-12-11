@@ -11,12 +11,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from argus_python.scanners.inspector import PayloadInspector
+from argus_python.schema import SchemaAccumulator
 
 
 class TelemetryBatchIn(BaseModel):
     service: str = "argus-python-service"
     runtime: str = "python-asgi"
+    producer_id: str | None = None
     dropped_events_total: int = 0
+    export_failed_events_total: int = 0
     events: list[dict[str, Any]] = []
 
 
@@ -33,8 +36,8 @@ class EndpointRecord:
     roles: set[str] = field(default_factory=set)
     tool_callers: set[str] = field(default_factory=set)
     sample_paths: list[str] = field(default_factory=list)
-    request_schema: dict[str, Any] = field(default_factory=dict)
-    response_schema: dict[str, Any] = field(default_factory=dict)
+    request_accumulators: dict[str, SchemaAccumulator] = field(default_factory=dict)
+    response_accumulators: dict[tuple[int, str], SchemaAccumulator] = field(default_factory=dict)
     leak_count: int = 0
     is_shadow: bool = False
     has_drift: bool = False
@@ -42,6 +45,24 @@ class EndpointRecord:
     @property
     def endpoint_key(self) -> str:
         return f"{self.http_method} {self.route_template}"
+
+    @property
+    def request_schema(self) -> dict[str, Any]:
+        for media_type in ("application/json", *sorted(self.request_accumulators)):
+            acc = self.request_accumulators.get(media_type)
+            if acc and acc.schema:
+                return acc.schema
+        return {}
+
+    @property
+    def response_schema(self) -> dict[str, Any]:
+        for (status, _media), acc in sorted(self.response_accumulators.items()):
+            if 200 <= status < 300 and acc.schema:
+                return acc.schema
+        for (_status, _media), acc in sorted(self.response_accumulators.items()):
+            if acc.schema:
+                return acc.schema
+        return {}
 
 
 class CollectorState:
@@ -54,8 +75,17 @@ class CollectorState:
     def reset(self) -> None:
         self.endpoints: dict[str, EndpointRecord] = {}
         self.alerts: list[dict[str, Any]] = []
-        self.dropped_events_total: int = 0
+        self._producer_drops: dict[str, int] = {}
+        self._producer_export_failures: dict[str, int] = {}
         self.committed_contract: dict[str, Any] | None = None
+
+    @property
+    def dropped_events_total(self) -> int:
+        return sum(self._producer_drops.values())
+
+    @property
+    def export_failed_events_total(self) -> int:
+        return sum(self._producer_export_failures.values())
 
     def set_contract(self, contract: dict[str, Any]) -> None:
         self.committed_contract = contract
@@ -63,12 +93,27 @@ class CollectorState:
             self._evaluate_contract(ep)
 
     def ingest_batch(self, batch: TelemetryBatchIn) -> int:
-        self.dropped_events_total = max(self.dropped_events_total, batch.dropped_events_total)
+        producer_key = batch.producer_id or f"{batch.service}:{batch.runtime}"
+        self._producer_drops[producer_key] = max(
+            self._producer_drops.get(producer_key, 0),
+            max(0, int(batch.dropped_events_total)),
+        )
+        self._producer_export_failures[producer_key] = max(
+            self._producer_export_failures.get(producer_key, 0),
+            max(0, int(batch.export_failed_events_total)),
+        )
         ingested = 0
         for raw in batch.events:
             self._ingest_single(batch.service, batch.runtime, raw)
             ingested += 1
         return ingested
+
+    @staticmethod
+    def _extract_media_type(headers: dict[str, Any]) -> str:
+        for k, v in headers.items():
+            if str(k).lower() == "content-type" and v:
+                return str(v).split(";", 1)[0].strip().lower() or "application/json"
+        return "application/json"
 
     def _ingest_single(self, service: str, runtime: str, raw: dict[str, Any]) -> None:
         method = str(raw.get("http_method") or "GET").upper()
@@ -102,19 +147,28 @@ class CollectorState:
             ep.sample_paths.append(path)
 
         req_headers = raw.get("request_headers") or {}
+        resp_headers = raw.get("response_headers") or {}
         tool_caller = self._detect_tool_caller(req_headers)
         if tool_caller:
             ep.tool_callers.add(tool_caller)
 
         req_bytes = self._decode_b64(raw.get("request_payload"))
         resp_bytes = self._decode_b64(raw.get("response_payload"))
+        payload_truncated = bool(raw.get("payload_truncated", False))
+
+        if req_bytes:
+            req_ct = self._extract_media_type(req_headers)
+            ep.request_accumulators.setdefault(req_ct, SchemaAccumulator()).observe(
+                req_bytes, is_truncated=payload_truncated
+            )
+        if resp_bytes:
+            resp_ct = self._extract_media_type(resp_headers)
+            ep.response_accumulators.setdefault((status, resp_ct), SchemaAccumulator()).observe(
+                resp_bytes, is_truncated=payload_truncated
+            )
 
         req_report = self._inspector.inspect(req_bytes)
         resp_report = self._inspector.inspect(resp_bytes)
-        if req_report.inferred_schema:
-            ep.request_schema = req_report.inferred_schema
-        if resp_report.inferred_schema:
-            ep.response_schema = resp_report.inferred_schema
 
         for source_label, report in (("request", req_report), ("response", resp_report)):
             for finding in report.findings:
@@ -130,6 +184,8 @@ class CollectorState:
                         "severity": finding.severity.value,
                         "description": f"{finding.description} ({source_label})",
                         "matched_sample": finding.matched_sample,
+                        "inspection_truncated": bool(report.inspection_truncated or payload_truncated),
+                        "findings_suppressed": report.findings_suppressed,
                     },
                 )
         self.alerts = self.alerts[:200]
@@ -223,6 +279,7 @@ class CollectorState:
                 "shadow_endpoints": sum(1 for e in endpoints_out if e["is_shadow"]),
                 "active_leaks": len(self.alerts),
                 "dropped_events_total": self.dropped_events_total,
+                "export_failed_events_total": self.export_failed_events_total,
                 "p99_ms": global_p99_ms,
             },
             "services": [{"id": s, "request_count": count} for s, count in services.items()],
@@ -238,14 +295,22 @@ class CollectorState:
                 "summary": f"{ep.http_method} {ep.route_template}",
                 "responses": {},
             }
-            if ep.request_schema:
-                operation["requestBody"] = {
-                    "content": {"application/json": {"schema": ep.request_schema}}
-                }
+            req_content = {
+                media_type: {"schema": acc.schema}
+                for media_type, acc in sorted(ep.request_accumulators.items())
+                if acc.schema
+            }
+            if req_content:
+                operation["requestBody"] = {"content": req_content}
             for status in sorted(ep.status_codes):
                 resp_obj: dict[str, Any] = {"description": f"Observed HTTP {status}"}
-                if ep.response_schema:
-                    resp_obj["content"] = {"application/json": {"schema": ep.response_schema}}
+                resp_content = {
+                    media_type: {"schema": acc.schema}
+                    for (st, media_type), acc in sorted(ep.response_accumulators.items())
+                    if st == status and acc.schema
+                }
+                if resp_content:
+                    resp_obj["content"] = resp_content
                 operation["responses"][str(status)] = resp_obj
             path_item[ep.http_method.lower()] = operation
 
