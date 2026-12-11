@@ -97,13 +97,14 @@ class ArgusAgentIntegrationTest {
                 .orElseThrow();
 
         assertThat(tx.routeTemplate()).isEqualTo("/api/v1/internal/dump");
+        assertThat(tx.responsePayload()).isNotEmpty();
 
-        // Warm up JIT for line-rate benchmark
+        // Warm up JIT for line-rate benchmark using bytes captured directly inside the ByteBuddy sensor
         InspectableTransaction txToInspect = new InspectableTransaction(
                 tx.httpMethod(),
                 tx.routeTemplate(),
-                Map.of(),
-                response.getBody().getBytes(StandardCharsets.UTF_8),
+                tx.responseHeaders(),
+                tx.responsePayload(),
                 tx.statusCode()
         );
         PAYLOAD_INSPECTOR.inspect(txToInspect);
@@ -154,14 +155,15 @@ class ArgusAgentIntegrationTest {
         assertThat(tx.httpMethod()).isEqualTo("POST");
         assertThat(tx.routeTemplate()).isEqualTo("/api/v1/users/{userId}");
         assertThat(tx.statusCode()).isEqualTo(201);
+        assertThat(tx.requestPayload()).isNotEmpty();
 
-        // Verify request payload schema inference
+        // Verify request payload schema inference directly from ByteBuddy-captured request bytes
         InspectionReport requestReport = PAYLOAD_INSPECTOR.inspect(new InspectableTransaction(
-                "POST",
-                "/api/v1/users/{userId}",
-                Map.of(),
-                requestBody.getBytes(StandardCharsets.UTF_8),
-                201
+                tx.httpMethod(),
+                tx.routeTemplate(),
+                tx.requestHeaders(),
+                tx.requestPayload(),
+                tx.statusCode()
         ));
 
         assertThat(requestReport.hasLeaks()).isFalse();
