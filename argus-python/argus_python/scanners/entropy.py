@@ -7,7 +7,13 @@ import re
 from collections import Counter
 from typing import Iterator
 
-from argus_python.scanners.models import FindingCategory, SecurityFinding, Severity, mask_value, spans_overlap
+from argus_python.scanners.models import (
+    FindingCategory,
+    SecurityFinding,
+    Severity,
+    mask_value,
+    spans_overlap_sorted,
+)
 
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 _HEX_ONLY_RE = re.compile(r"^[0-9a-fA-F]{32,}$")
@@ -55,11 +61,11 @@ def iter_entropy_matches(
     if not text:
         return
     seen: set[str] = set()
-    occupied = excluded_spans or []
+    occupied = sorted(excluded_spans) if excluded_spans else []
 
     for match in _TOKEN_RE.finditer(text):
         start, end = match.start(), match.end()
-        if spans_overlap(start, end, occupied):
+        if spans_overlap_sorted(start, end, occupied):
             continue
         token = match.group(0)
         if token in seen or _is_false_positive(token):

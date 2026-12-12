@@ -6,7 +6,14 @@ import re
 from dataclasses import dataclass
 from typing import Callable, Iterator, Literal
 
-from argus_python.scanners.models import FindingCategory, SecurityFinding, Severity, mask_value, spans_overlap
+from argus_python.scanners.models import (
+    FindingCategory,
+    SecurityFinding,
+    Severity,
+    insert_span_sorted,
+    mask_value,
+    spans_overlap_sorted,
+)
 
 _CARD_IIN_PREFIXES = ("2", "3", "4", "5", "6", "8")
 _DIGIT_OR_HYPHEN = frozenset("0123456789-")
@@ -104,7 +111,7 @@ PII_RULES: tuple[PiiRule, ...] = (
     ),
     PiiRule(
         re.compile(
-            r"[A-Za-z0-9._%+-]+@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\.[A-Za-z]{2,24}"
+            r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?){0,10}\.[A-Za-z]{2,24}"
         ),
         "Email Address",
         Severity.MEDIUM,
@@ -143,7 +150,7 @@ def iter_pii_matches(
     """Yields non-overlapping (start, end, SecurityFinding) matches in rule priority order."""
     if not text:
         return
-    occupied: list[tuple[int, int]] = list(excluded_spans) if excluded_spans else []
+    occupied: list[tuple[int, int]] = sorted(excluded_spans) if excluded_spans else []
     for rule in PII_RULES:
         if rule.required_char and rule.required_char not in text:
             continue
@@ -151,12 +158,12 @@ def iter_pii_matches(
             start, end = match.start(), match.end()
             if not _passes_boundary(text, start, end, rule.boundary):
                 continue
-            if spans_overlap(start, end, occupied):
+            if spans_overlap_sorted(start, end, occupied):
                 continue
             raw = match.group(0).strip()
             if rule.validator and not rule.validator(raw):
                 continue
-            occupied.append((start, end))
+            insert_span_sorted(occupied, start, end)
             yield (
                 start,
                 end,

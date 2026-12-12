@@ -37,6 +37,20 @@ SECRET_RULES: tuple[SecretRule, ...] = (
         required_substrings=("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"),
     ),
     SecretRule(
+        re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----"),
+        "Private Key PEM Block",
+        Severity.CRITICAL,
+        required_substrings=("-----BEGIN ",),
+    ),
+    SecretRule(
+        re.compile(
+            r"(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|redis|rediss|amqp|amqps)://[^:\s\"'<>]{1,128}+:(?:[^@\s\"'<>:]|:(?!//)){1,256}+@[^\s\"'<>]{1,512}"
+        ),
+        "Database Connection String with Credentials",
+        Severity.CRITICAL,
+        required_substrings=("://",),
+    ),
+    SecretRule(
         re.compile(r"(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9_-])"),
         "Google API Key",
         Severity.HIGH,
@@ -53,20 +67,6 @@ SECRET_RULES: tuple[SecretRule, ...] = (
         "JSON Web Token (JWT)",
         Severity.HIGH,
         required_substrings=("eyJ",),
-    ),
-    SecretRule(
-        re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----"),
-        "Private Key PEM Block",
-        Severity.CRITICAL,
-        required_substrings=("-----BEGIN ",),
-    ),
-    SecretRule(
-        re.compile(
-            r"(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|redis|rediss|amqp|amqps)://[^:\s\"'<>]+:[^@\s\"'<>]+@[^\s\"'<>]+"
-        ),
-        "Database Connection String with Credentials",
-        Severity.CRITICAL,
-        required_substrings=("://",),
     ),
 )
 

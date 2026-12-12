@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right, insort
 from dataclasses import dataclass
 from enum import Enum
 
@@ -63,3 +64,20 @@ def spans_overlap(start: int, end: int, occupied: list[tuple[int, int]]) -> bool
         if start < occ_end and occ_start < end:
             return True
     return False
+
+
+def spans_overlap_sorted(start: int, end: int, occupied: list[tuple[int, int]]) -> bool:
+    """O(log M) overlap check against a list of non-overlapping intervals sorted by start."""
+    if not occupied:
+        return False
+    idx = bisect_right(occupied, (start, end))
+    if idx > 0 and occupied[idx - 1][1] > start:
+        return True
+    if idx < len(occupied) and occupied[idx][0] < end:
+        return True
+    return False
+
+
+def insert_span_sorted(occupied: list[tuple[int, int]], start: int, end: int) -> None:
+    """Inserts [start, end) into a sorted interval list."""
+    insort(occupied, (start, end))

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from argus_python.scanners.entropy import iter_entropy_matches
 from argus_python.scanners.models import (
     FindingCategory,
@@ -9,10 +11,37 @@ from argus_python.scanners.models import (
     InspectionReport,
     SecurityFinding,
     Severity,
+    insert_span_sorted,
 )
 from argus_python.scanners.pii import iter_pii_matches
 from argus_python.scanners.secrets import iter_secret_matches
 from argus_python.schema import infer_json_schema, infer_schema_observation
+
+_SEVERITY_RANK = {
+    Severity.LOW: 0,
+    Severity.MEDIUM: 1,
+    Severity.HIGH: 2,
+    Severity.CRITICAL: 3,
+}
+
+
+def _iter_json_strings(node: object, max_strings: int = 1024) -> list[str]:
+    """Iteratively extracts string keys and values from parsed JSON without recursion."""
+    out: list[str] = []
+    stack: list[object] = [node]
+    while stack and len(out) < max_strings:
+        cur = stack.pop()
+        if isinstance(cur, str):
+            if cur:
+                out.append(cur)
+        elif isinstance(cur, dict):
+            for k, v in cur.items():
+                if isinstance(k, str) and k:
+                    out.append(k)
+                stack.append(v)
+        elif isinstance(cur, list):
+            stack.extend(cur)
+    return out
 
 
 class PayloadInspector:
@@ -43,9 +72,8 @@ class PayloadInspector:
         seen_keys: set[tuple[FindingCategory, str, str]] = set()
         suppressed = 0
 
-        def _accept(start: int, end: int, finding: SecurityFinding) -> None:
+        def _accept(start: int, end: int, finding: SecurityFinding, *, record_span: bool = True) -> None:
             nonlocal suppressed
-            occupied_spans.append((start, end))
             if self.policy.deduplicate:
                 key = (finding.category, finding.description, finding.matched_sample)
                 if key in seen_keys:
@@ -53,25 +81,50 @@ class PayloadInspector:
                     return
                 seen_keys.add(key)
             if len(findings) >= self.policy.max_findings:
+                new_rank = _SEVERITY_RANK[finding.severity]
+                lowest_idx = -1
+                lowest_rank = new_rank
+                for idx, existing in enumerate(findings):
+                    r = _SEVERITY_RANK[existing.severity]
+                    if r < lowest_rank:
+                        lowest_rank = r
+                        lowest_idx = idx
                 suppressed += 1
+                if lowest_idx >= 0:
+                    findings[lowest_idx] = finding
                 return
+            if record_span and start >= 0 and end > start:
+                insert_span_sorted(occupied_spans, start, end)
             findings.append(finding)
 
-        if self.policy.scan_secrets:
-            for start, end, finding in iter_secret_matches(text):
-                _accept(start, end, finding)
+        def _scan_text(target_text: str, *, record_spans: bool) -> None:
+            local_spans = occupied_spans if record_spans else []
+            if self.policy.scan_secrets:
+                for start, end, finding in iter_secret_matches(target_text):
+                    _accept(start, end, finding, record_span=record_spans)
 
-        if self.policy.scan_pii:
-            for start, end, finding in iter_pii_matches(text, excluded_spans=occupied_spans):
-                _accept(start, end, finding)
+            if self.policy.scan_pii:
+                for start, end, finding in iter_pii_matches(target_text, excluded_spans=local_spans):
+                    _accept(start, end, finding, record_span=record_spans)
 
-        if self.policy.scan_entropy:
-            for start, end, finding in iter_entropy_matches(
-                text,
-                min_entropy=self.policy.min_entropy,
-                excluded_spans=occupied_spans,
-            ):
-                _accept(start, end, finding)
+            if self.policy.scan_entropy:
+                for start, end, finding in iter_entropy_matches(
+                    target_text,
+                    min_entropy=self.policy.min_entropy,
+                    excluded_spans=local_spans,
+                ):
+                    _accept(start, end, finding, record_span=record_spans)
+
+        _scan_text(text, record_spans=True)
+
+        if "\\" in text and text.lstrip().startswith(("{", "[")):
+            try:
+                parsed = json.loads(text)
+            except (json.JSONDecodeError, RecursionError, ValueError):
+                parsed = None
+            if parsed is not None:
+                for decoded_str in _iter_json_strings(parsed):
+                    _scan_text(decoded_str, record_spans=False)
 
         schema: dict[str, object] = {}
         if self.policy.infer_schema:
