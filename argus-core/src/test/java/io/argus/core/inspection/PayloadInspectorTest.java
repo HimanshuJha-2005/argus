@@ -45,7 +45,7 @@ class PayloadInspectorTest {
         SecurityFinding finding = report.findings().getFirst();
         assertThat(finding.category()).isEqualTo(FindingCategory.SECRET_LEAK);
         assertThat(finding.severity()).isEqualTo(Severity.CRITICAL);
-        assertThat(finding.matchedSample()).contains("sk_live_");
+        assertThat(finding.matchedSample()).isEqualTo("sk_liv...8124");
     }
 
     @Test
