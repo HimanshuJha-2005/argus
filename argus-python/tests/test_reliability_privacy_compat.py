@@ -69,8 +69,8 @@ async def test_drop_all_headers_still_extracts_principal_when_not_masked():
 
     ev = sensor.buffer.drain_to(1)[0]
     assert ev.request_headers == {}
-    assert ev.principal_id == "usr_123"
-    assert ev.roles == ("ADMIN", "OPS")
+    assert ev.principal_id == ""
+    assert ev.roles == ()
 
 
 @pytest.mark.asyncio

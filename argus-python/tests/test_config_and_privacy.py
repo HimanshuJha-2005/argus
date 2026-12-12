@@ -135,8 +135,8 @@ def test_sanitize_request_with_auth_modes_and_duplicates():
         header_mode="drop_all"
     ).sanitize_request_with_auth(raw, need_principal=True, need_roles=True)
     assert drop_headers == {}
-    assert drop_principal == "usr_first"
-    assert drop_roles == ("admin", "auditor")
+    assert drop_principal == ""
+    assert drop_roles == ()
 
     no_auth_headers, no_p, no_r = PrivacyPolicy.standard().sanitize_request_with_auth(
         raw, need_principal=False, need_roles=False

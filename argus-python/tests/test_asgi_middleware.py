@@ -49,11 +49,32 @@ async def test_extracts_route_template_and_literal_path():
     assert ev.route_template == "/api/v1/orders/{order_id}"
     assert ev.path == "/api/v1/orders/ord_998124"
     assert ev.response_status == 200
-    assert ev.principal_id == "usr_77"
-    assert ev.roles == ("USER", "BUYER")
+    assert ev.principal_id == ""
+    assert ev.roles == ()
     assert ev.duration_nanos > 0
     assert b"CONFIRMED" in ev.response_payload
     assert ev.payload_truncated is False
+
+    trusted_buf = TelemetryBuffer(capacity=64)
+    trusted_app = FastAPI()
+
+    @trusted_app.get("/api/v1/orders/{order_id}")
+    async def get_order_trusted(order_id: str):
+        return {"order_id": order_id, "status": "CONFIRMED"}
+
+    trusted_app.add_middleware(
+        ArgusASGIMiddleware,
+        buffer=trusted_buf,
+        config=SensorConfig(enable_exporter=False, trust_identity_headers=True),
+    )
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=trusted_app), base_url="http://test") as client:
+        await client.get(
+            "/api/v1/orders/ord_998124",
+            headers={"X-Principal-Id": "usr_77", "X-Principal-Roles": "USER,BUYER"},
+        )
+    trusted_ev = trusted_buf.drain_to(10)[0]
+    assert trusted_ev.principal_id == "usr_77"
+    assert trusted_ev.roles == ("USER", "BUYER")
 
 
 @pytest.mark.asyncio
@@ -144,7 +165,7 @@ async def test_route_template_handles_path_converters_mounts_and_404():
     assert [e.route_template for e in events] == [
         "/api/v1/items/{item_id}",
         "/sub/widgets/{widget_id}",
-        "/missing/123",
+        "/_unmatched",
     ]
     assert [e.path for e in events] == [
         "/api/v1/items/42",

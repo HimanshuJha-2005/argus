@@ -24,7 +24,16 @@ async def test_minimal_does_not_repeat_principal_in_headers():
     async def root():
         return {}
 
-    sensor = ArgusASGIMiddleware(app, privacy=PrivacyPolicy.minimal(), enable_exporter=False)
+    from argus_python.config import SensorConfig
+
+    sensor = ArgusASGIMiddleware(
+        app,
+        config=SensorConfig(
+            enable_exporter=False,
+            trust_identity_headers=True,
+            privacy=PrivacyPolicy.minimal(),
+        ),
+    )
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=sensor), base_url="http://test") as client:
         await client.get("/", headers={"x-principal-id": "synthetic-user"})
     event = sensor.buffer.drain_to(1)[0]
