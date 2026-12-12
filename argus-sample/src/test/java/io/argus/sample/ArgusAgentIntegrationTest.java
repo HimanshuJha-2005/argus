@@ -118,7 +118,7 @@ class ArgusAgentIntegrationTest {
         assertThat(report.findings()).hasSize(1);
         assertThat(report.findings().getFirst().category()).isEqualTo(FindingCategory.SECRET_LEAK);
         assertThat(report.findings().getFirst().severity()).isEqualTo(Severity.CRITICAL);
-        assertThat(report.findings().getFirst().matchedSample()).contains("sk_live_");
+        assertThat(report.findings().getFirst().matchedSample()).isEqualTo("sk_liv...8124");
 
         // Verify sub-millisecond execution (< 1ms = 1,000,000 nanos)
         assertThat(latencyNanos)
