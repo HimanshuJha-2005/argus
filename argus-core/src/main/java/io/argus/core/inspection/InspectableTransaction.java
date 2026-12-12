@@ -10,8 +10,11 @@ public record InspectableTransaction(
         String routeTemplate,
         Map<String, String> headers,
         byte[] payloadBytes,
-        int statusCode
+        int statusCode,
+        boolean payloadTruncated
 ) {
+    public static final int MAX_PAYLOAD_BYTES = 65_536;
+
     public InspectableTransaction {
         if (httpMethod == null || httpMethod.isBlank()) {
             throw new IllegalArgumentException("httpMethod must not be blank");
@@ -20,6 +23,25 @@ public record InspectableTransaction(
             throw new IllegalArgumentException("routeTemplate must not be blank");
         }
         headers = headers == null ? Map.of() : Map.copyOf(headers);
-        payloadBytes = payloadBytes == null ? new byte[0] : payloadBytes.clone();
+        if (payloadBytes == null) {
+            payloadBytes = new byte[0];
+        } else if (payloadBytes.length > MAX_PAYLOAD_BYTES) {
+            byte[] bounded = new byte[MAX_PAYLOAD_BYTES];
+            System.arraycopy(payloadBytes, 0, bounded, 0, MAX_PAYLOAD_BYTES);
+            payloadBytes = bounded;
+            payloadTruncated = true;
+        } else {
+            payloadBytes = payloadBytes.clone();
+        }
+    }
+
+    public InspectableTransaction(
+            String httpMethod,
+            String routeTemplate,
+            Map<String, String> headers,
+            byte[] payloadBytes,
+            int statusCode
+    ) {
+        this(httpMethod, routeTemplate, headers, payloadBytes, statusCode, false);
     }
 }

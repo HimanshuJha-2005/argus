@@ -8,9 +8,18 @@ import java.util.List;
 public record InspectionReport(
         boolean hasLeaks,
         List<SecurityFinding> findings,
-        String inferredSchema
+        String inferredSchema,
+        boolean inspectionTruncated
 ) {
     public InspectionReport {
         findings = findings == null ? List.of() : List.copyOf(findings);
+    }
+
+    public InspectionReport(
+            boolean hasLeaks,
+            List<SecurityFinding> findings,
+            String inferredSchema
+    ) {
+        this(hasLeaks, findings, inferredSchema, false);
     }
 }

@@ -1,6 +1,7 @@
 package io.argus.core.ringbuffer;
 
 import java.util.function.Consumer;
+import java.util.function.ToIntFunction;
 
 /**
  * Deep module interface for high-throughput, bounded, lock-free telemetry buffering.
@@ -57,6 +58,10 @@ public interface TelemetryRingBuffer<T> {
      * @return a new TelemetryRingBuffer instance
      */
     static <E> TelemetryRingBuffer<E> create(int capacity) {
-        return new LockFreeRingBuffer<>(capacity);
+        return new LockFreeRingBuffer<>(capacity, -1L, e -> 0);
+    }
+
+    static <E> TelemetryRingBuffer<E> create(int capacity, long maxBytes, ToIntFunction<E> weightEstimator) {
+        return new LockFreeRingBuffer<>(capacity, maxBytes, weightEstimator);
     }
 }

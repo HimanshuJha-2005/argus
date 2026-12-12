@@ -4,6 +4,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Consumer;
+import java.util.function.ToIntFunction;
 
 /**
  * High-performance lock-free ring buffer for in-process telemetry events.
@@ -20,21 +21,32 @@ final class LockFreeRingBuffer<T> implements TelemetryRingBuffer<T> {
 
     private final int capacity;
     private final int mask;
+    private final long maxBytes;
+    private final ToIntFunction<T> weightEstimator;
     private final AtomicReferenceArray<T> entries;
+    private final int[] entryWeights;
 
     private final AtomicLong tail = new AtomicLong(0);
     private final AtomicLong head = new AtomicLong(0);
+    private final AtomicLong currentBytes = new AtomicLong(0);
 
     private final LongAdder publishedCount = new LongAdder();
     private final LongAdder droppedCount = new LongAdder();
 
     LockFreeRingBuffer(int capacity) {
+        this(capacity, -1L, e -> 0);
+    }
+
+    LockFreeRingBuffer(int capacity, long maxBytes, ToIntFunction<T> weightEstimator) {
         if (capacity <= 0 || (capacity & (capacity - 1)) != 0) {
             throw new IllegalArgumentException("Ring buffer capacity must be a positive power of two: " + capacity);
         }
         this.capacity = capacity;
         this.mask = capacity - 1;
+        this.maxBytes = maxBytes;
+        this.weightEstimator = weightEstimator != null ? weightEstimator : e -> 0;
         this.entries = new AtomicReferenceArray<>(capacity);
+        this.entryWeights = new int[capacity];
     }
 
     @Override
@@ -43,19 +55,41 @@ final class LockFreeRingBuffer<T> implements TelemetryRingBuffer<T> {
             throw new IllegalArgumentException("event must not be null");
         }
 
+        int weight = Math.max(0, weightEstimator.applyAsInt(event));
+        if (maxBytes > 0 && weight > maxBytes) {
+            droppedCount.increment();
+            return false;
+        }
+        if (maxBytes > 0 && weight > 0) {
+            while (true) {
+                long curBytes = currentBytes.get();
+                if (curBytes + weight > maxBytes) {
+                    droppedCount.increment();
+                    return false;
+                }
+                if (currentBytes.compareAndSet(curBytes, curBytes + weight)) {
+                    break;
+                }
+            }
+        }
+
         while (true) {
             long currentTail = tail.get();
             long currentHead = head.get();
             long currentSize = currentTail - currentHead;
 
             if (currentSize >= capacity) {
-                // Buffer is saturated: drop immediately without blocking
+                // Buffer is saturated: release reserved bytes and drop without blocking
+                if (maxBytes > 0 && weight > 0) {
+                    currentBytes.addAndGet(-weight);
+                }
                 droppedCount.increment();
                 return false;
             }
 
             if (tail.compareAndSet(currentTail, currentTail + 1)) {
                 int index = (int) (currentTail & mask);
+                entryWeights[index] = weight;
                 entries.set(index, event);
                 publishedCount.increment();
                 return true;
@@ -89,9 +123,14 @@ final class LockFreeRingBuffer<T> implements TelemetryRingBuffer<T> {
                 break;
             }
 
+            int weight = entryWeights[index];
+            entryWeights[index] = 0;
             // Clear entry to avoid memory retention and advance read cursor
             entries.set(index, null);
             head.lazySet(currentHead + 1);
+            if (maxBytes > 0 && weight > 0) {
+                currentBytes.addAndGet(-weight);
+            }
             consumer.accept(item);
             drained++;
         }
