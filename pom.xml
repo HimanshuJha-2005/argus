@@ -22,11 +22,11 @@
         <maven.compiler.target>21</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <junit.jupiter.version>5.10.2</junit.jupiter.version>
-        <assertj.version>3.25.3</assertj.version>
-        <jackson.version>2.17.0</jackson.version>
+        <assertj.version>3.27.7</assertj.version>
+        <jackson.version>2.18.11</jackson.version>
         <bytebuddy.version>1.14.11</bytebuddy.version>
         <jakarta.servlet.version>6.0.0</jakarta.servlet.version>
-        <spring.boot.version>3.2.5</spring.boot.version>
+        <spring.boot.version>3.4.5</spring.boot.version>
     </properties>
 
     <dependencyManagement>
