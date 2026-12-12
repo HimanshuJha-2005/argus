@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
+import os
 from dataclasses import dataclass
 from typing import Iterable, Literal
 
@@ -102,11 +104,15 @@ def mask_sensitive_value(raw: str, prefix: int = 4, suffix: int = 4) -> str:
     return f"{raw[:safe_prefix]}...{raw[-safe_suffix:]}" if safe_suffix > 0 else f"{raw[:safe_prefix]}..."
 
 
-def mask_principal_id(principal_id: str) -> str:
+def mask_principal_id(principal_id: str, *, key: bytes | None = None) -> str:
     """Produces a deterministic, non-reversible pseudonym for a principal identifier."""
     if not principal_id:
         return ""
-    digest = hashlib.sha256(principal_id.encode("utf-8", errors="replace")).hexdigest()[:12]
+    raw = principal_id.encode("utf-8", errors="replace")
+    if key:
+        digest = hmac.new(key, raw, hashlib.sha256).hexdigest()[:12]
+    else:
+        digest = hashlib.sha256(raw).hexdigest()[:12]
     return f"p:{digest}"
 
 
@@ -240,7 +246,9 @@ class PrivacyPolicy:
     header_mode: Literal["redact_sensitive", "allowlist", "drop_all"] = "redact_sensitive"
     capture_request_body: bool = True
     capture_response_body: bool = True
+    capture_literal_path: bool = True
     mask_principal: bool = False
+    pseudonym_key: bytes | None = None
     skip_binary_bodies: bool = True
     additional_sensitive_headers: frozenset[str] = frozenset()
     allowed_headers: frozenset[str] = SAFE_HEADER_ALLOWLIST
@@ -258,13 +266,15 @@ class PrivacyPolicy:
         return cls()
 
     @classmethod
-    def minimal(cls) -> "PrivacyPolicy":
+    def minimal(cls, *, pseudonym_key: bytes | None = None) -> "PrivacyPolicy":
         """Strict data-minimization policy: metadata-only headers, no bodies, pseudonymized principals."""
         return cls(
             header_mode="allowlist",
             capture_request_body=False,
             capture_response_body=False,
+            capture_literal_path=False,
             mask_principal=True,
+            pseudonym_key=pseudonym_key if pseudonym_key is not None else os.urandom(32),
             skip_binary_bodies=True,
         )
 
@@ -362,14 +372,20 @@ class PrivacyPolicy:
                 continue
 
             decoded_val: str | None = None
-            if need_principal and not principal_id and key == "x-principal-id":
+            is_sensitive = self.is_sensitive_header(key)
+            can_extract = (
+                not drop_all
+                and not is_sensitive
+                and (not allowlist_mode or key in allowed)
+            )
+            if can_extract and need_principal and not principal_id and key == "x-principal-id":
                 decoded_val = (
                     raw_v.decode("latin-1")
                     if type(raw_v) is bytes
                     else _decode_nonbytes_latin1(raw_v)
                 )
                 principal_id = decoded_val.strip()
-            elif need_roles and not roles and key == "x-principal-roles":
+            elif can_extract and need_roles and not roles and key == "x-principal-roles":
                 decoded_val = (
                     raw_v.decode("latin-1")
                     if type(raw_v) is bytes

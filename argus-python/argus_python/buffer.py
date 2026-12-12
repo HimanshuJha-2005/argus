@@ -20,7 +20,21 @@ DEFAULT_MAX_BUFFER_BYTES = 64 * 1024 * 1024  # 64 MiB payload cap
 def _estimate_item_bytes(item: object) -> int:
     payload_bytes = getattr(item, "payload_bytes_total", None)
     if isinstance(payload_bytes, int):
-        return max(0, payload_bytes)
+        total = max(0, payload_bytes)
+        path = getattr(item, "path", None)
+        if isinstance(path, str):
+            total += len(path)
+        template = getattr(item, "route_template", None)
+        if isinstance(template, str):
+            total += len(template)
+        principal = getattr(item, "principal_id", None)
+        if isinstance(principal, str):
+            total += len(principal)
+        for hdr_attr in ("request_headers", "response_headers"):
+            hdrs = getattr(item, hdr_attr, None)
+            if isinstance(hdrs, dict):
+                total += sum(len(str(k)) + len(str(v)) for k, v in hdrs.items())
+        return total
     if isinstance(item, memoryview):
         return item.nbytes
     if isinstance(item, (bytes, bytearray)):

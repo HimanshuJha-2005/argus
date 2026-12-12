@@ -3,15 +3,38 @@
 from __future__ import annotations
 
 import base64
+import hmac
+import os
+import threading
 from dataclasses import dataclass, field
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from argus_python.scanners.inspector import PayloadInspector
 from argus_python.schema import SchemaAccumulator
+
+MAX_BATCH_EVENTS = 1000
+MAX_B64_CHARS = 131_072
+MAX_ENDPOINTS = 2048
+MAX_PRODUCERS = 256
+MAX_LABELS_PER_ENDPOINT = 256
+MAX_ACCUMULATORS_PER_ENDPOINT = 32
+MAX_DURATION_NANOS = 86_400_000_000_000  # 24h in ns; prevents IEEE-754 float OverflowError
+MAX_ALERTS = 200
+_ALLOWED_ORIGINS = frozenset(
+    {
+        "http://localhost:4000",
+        "http://127.0.0.1:4000",
+        "http://localhost:4319",
+        "http://127.0.0.1:4319",
+    }
+)
+_ALERT_SEVERITY_RANK = {"CRITICAL": 3, "HIGH": 2, "MEDIUM": 1, "LOW": 0}
 
 
 class TelemetryBatchIn(BaseModel):
@@ -20,7 +43,7 @@ class TelemetryBatchIn(BaseModel):
     producer_id: str | None = None
     dropped_events_total: int = 0
     export_failed_events_total: int = 0
-    events: list[dict[str, Any]] = []
+    events: list[dict[str, Any]] = Field(default_factory=list, max_length=MAX_BATCH_EVENTS)
 
 
 @dataclass
@@ -39,6 +62,7 @@ class EndpointRecord:
     request_accumulators: dict[str, SchemaAccumulator] = field(default_factory=dict)
     response_accumulators: dict[tuple[int, str], SchemaAccumulator] = field(default_factory=dict)
     leak_count: int = 0
+    incomplete_inspection_count: int = 0
     is_shadow: bool = False
     has_drift: bool = False
 
@@ -69,44 +93,78 @@ class CollectorState:
     """In-memory telemetry store, OpenAPI 3.1 synthesizer, and contract comparator."""
 
     def __init__(self) -> None:
+        self._lock = threading.RLock()
         self._inspector = PayloadInspector()
         self.reset()
 
     def reset(self) -> None:
-        self.endpoints: dict[str, EndpointRecord] = {}
-        self.alerts: list[dict[str, Any]] = []
-        self._producer_drops: dict[str, int] = {}
-        self._producer_export_failures: dict[str, int] = {}
-        self.committed_contract: dict[str, Any] | None = None
+        with self._lock:
+            self.endpoints: dict[str, EndpointRecord] = {}
+            self.alerts: list[dict[str, Any]] = []
+            self._producer_drops: dict[str, int] = {}
+            self._producer_export_failures: dict[str, int] = {}
+            self.committed_contract: dict[str, Any] | None = None
 
     @property
     def dropped_events_total(self) -> int:
-        return sum(self._producer_drops.values())
+        with self._lock:
+            return sum(self._producer_drops.values())
 
     @property
     def export_failed_events_total(self) -> int:
-        return sum(self._producer_export_failures.values())
+        with self._lock:
+            return sum(self._producer_export_failures.values())
+
+    @staticmethod
+    def _validate_contract(contract: Any) -> dict[str, Any]:
+        if not isinstance(contract, dict):
+            raise ValueError("Contract must be a JSON object")
+        paths = contract.get("paths")
+        if paths is not None:
+            if not isinstance(paths, dict):
+                raise ValueError("Contract 'paths' must be a JSON object")
+            for path_key, path_spec in paths.items():
+                if not isinstance(path_key, str) or not isinstance(path_spec, dict):
+                    raise ValueError("Each contract path entry must be an object")
+                for method_key, op_spec in path_spec.items():
+                    if not isinstance(method_key, str) or not isinstance(op_spec, dict):
+                        raise ValueError("Each contract operation entry must be an object")
+        return contract
 
     def set_contract(self, contract: dict[str, Any]) -> None:
-        self.committed_contract = contract
-        for ep in self.endpoints.values():
-            self._evaluate_contract(ep)
+        validated = self._validate_contract(contract)
+        with self._lock:
+            previous = self.committed_contract
+            self.committed_contract = validated
+            try:
+                for ep in self.endpoints.values():
+                    self._evaluate_contract(ep)
+            except Exception:
+                self.committed_contract = previous
+                raise
 
     def ingest_batch(self, batch: TelemetryBatchIn) -> int:
-        producer_key = batch.producer_id or f"{batch.service}:{batch.runtime}"
-        self._producer_drops[producer_key] = max(
-            self._producer_drops.get(producer_key, 0),
-            max(0, int(batch.dropped_events_total)),
-        )
-        self._producer_export_failures[producer_key] = max(
-            self._producer_export_failures.get(producer_key, 0),
-            max(0, int(batch.export_failed_events_total)),
-        )
-        ingested = 0
-        for raw in batch.events:
-            self._ingest_single(batch.service, batch.runtime, raw)
-            ingested += 1
-        return ingested
+        producer_key = str(batch.producer_id or f"{batch.service}:{batch.runtime}")[:128]
+        with self._lock:
+            if producer_key in self._producer_drops or len(self._producer_drops) < MAX_PRODUCERS:
+                self._producer_drops[producer_key] = max(
+                    self._producer_drops.get(producer_key, 0),
+                    max(0, int(batch.dropped_events_total)),
+                )
+            if (
+                producer_key in self._producer_export_failures
+                or len(self._producer_export_failures) < MAX_PRODUCERS
+            ):
+                self._producer_export_failures[producer_key] = max(
+                    self._producer_export_failures.get(producer_key, 0),
+                    max(0, int(batch.export_failed_events_total)),
+                )
+            ingested = 0
+            for raw in batch.events[:MAX_BATCH_EVENTS]:
+                if isinstance(raw, dict):
+                    self._ingest_single(batch.service, batch.runtime, raw)
+                    ingested += 1
+            return ingested
 
     @staticmethod
     def _extract_media_type(headers: dict[str, Any]) -> str:
@@ -120,13 +178,15 @@ class CollectorState:
         template = str(raw.get("route_template") or raw.get("path") or "/unknown")
         path = str(raw.get("path") or template)
         status = int(raw.get("response_status") or 200)
-        duration_ns = int(raw.get("duration_nanos") or 0)
-        principal_id = str(raw.get("principal_id") or "")
-        roles = [str(r) for r in (raw.get("roles") or [])]
+        duration_ns = max(0, min(int(raw.get("duration_nanos") or 0), MAX_DURATION_NANOS))
+        principal_id = str(raw.get("principal_id") or "")[:256]
+        roles = [str(r)[:64] for r in (raw.get("roles") or [])[:32]]
 
         key = f"{service}:{method} {template}"
         ep = self.endpoints.get(key)
         if ep is None:
+            if len(self.endpoints) >= MAX_ENDPOINTS:
+                return
             ep = EndpointRecord(
                 service=service,
                 runtime=runtime,
@@ -140,17 +200,19 @@ class CollectorState:
         if len(ep.durations_ns) > 500:
             ep.durations_ns.pop(0)
         ep.status_codes.add(status)
-        if principal_id:
+        if principal_id and (principal_id in ep.principals or len(ep.principals) < MAX_LABELS_PER_ENDPOINT):
             ep.principals.add(principal_id)
-        ep.roles.update(roles)
+        for r in roles:
+            if r in ep.roles or len(ep.roles) < MAX_LABELS_PER_ENDPOINT:
+                ep.roles.add(r)
         if path not in ep.sample_paths and len(ep.sample_paths) < 5:
-            ep.sample_paths.append(path)
+            ep.sample_paths.append(path[:512])
 
         req_headers = raw.get("request_headers") or {}
         resp_headers = raw.get("response_headers") or {}
         tool_caller = self._detect_tool_caller(req_headers)
-        if tool_caller:
-            ep.tool_callers.add(tool_caller)
+        if tool_caller and (tool_caller in ep.tool_callers or len(ep.tool_callers) < MAX_LABELS_PER_ENDPOINT):
+            ep.tool_callers.add(tool_caller[:128])
 
         req_bytes = self._decode_b64(raw.get("request_payload"))
         resp_bytes = self._decode_b64(raw.get("response_payload"))
@@ -158,23 +220,28 @@ class CollectorState:
 
         if req_bytes:
             req_ct = self._extract_media_type(req_headers)
-            ep.request_accumulators.setdefault(req_ct, SchemaAccumulator()).observe(
-                req_bytes, is_truncated=payload_truncated
-            )
+            if req_ct in ep.request_accumulators or len(ep.request_accumulators) < MAX_ACCUMULATORS_PER_ENDPOINT:
+                ep.request_accumulators.setdefault(req_ct, SchemaAccumulator()).observe(
+                    req_bytes, is_truncated=payload_truncated
+                )
         if resp_bytes:
             resp_ct = self._extract_media_type(resp_headers)
-            ep.response_accumulators.setdefault((status, resp_ct), SchemaAccumulator()).observe(
-                resp_bytes, is_truncated=payload_truncated
-            )
+            resp_key = (status, resp_ct)
+            if resp_key in ep.response_accumulators or len(ep.response_accumulators) < MAX_ACCUMULATORS_PER_ENDPOINT:
+                ep.response_accumulators.setdefault(resp_key, SchemaAccumulator()).observe(
+                    resp_bytes, is_truncated=payload_truncated
+                )
 
         req_report = self._inspector.inspect(req_bytes)
         resp_report = self._inspector.inspect(resp_bytes)
 
+        if payload_truncated or req_report.inspection_truncated or resp_report.inspection_truncated:
+            ep.incomplete_inspection_count += 1
+
         for source_label, report in (("request", req_report), ("response", resp_report)):
             for finding in report.findings:
                 ep.leak_count += 1
-                self.alerts.insert(
-                    0,
+                self._insert_alert(
                     {
                         "id": f"{raw.get('event_id', 'evt')}-{len(self.alerts)}",
                         "timestamp_epoch_ms": raw.get("timestamp_epoch_ms"),
@@ -186,10 +253,29 @@ class CollectorState:
                         "matched_sample": finding.matched_sample,
                         "inspection_truncated": bool(report.inspection_truncated or payload_truncated),
                         "findings_suppressed": report.findings_suppressed,
-                    },
+                    }
                 )
-        self.alerts = self.alerts[:200]
         self._evaluate_contract(ep)
+
+    def _insert_alert(self, alert: dict[str, Any]) -> None:
+        self.alerts.insert(0, alert)
+        if len(self.alerts) <= MAX_ALERTS:
+            return
+        # Evict the oldest lowest-severity alert so LOW noise cannot flush CRITICAL/HIGH alerts.
+        new_rank = _ALERT_SEVERITY_RANK.get(str(alert.get("severity", "LOW")), 0)
+        drop_idx = len(self.alerts) - 1
+        lowest_rank = _ALERT_SEVERITY_RANK.get(str(self.alerts[drop_idx].get("severity", "LOW")), 0)
+        for idx in range(len(self.alerts) - 1, -1, -1):
+            r = _ALERT_SEVERITY_RANK.get(str(self.alerts[idx].get("severity", "LOW")), 0)
+            if r < lowest_rank:
+                lowest_rank = r
+                drop_idx = idx
+                if lowest_rank == 0:
+                    break
+        if lowest_rank <= new_rank or len(self.alerts) > MAX_ALERTS:
+            self.alerts.pop(drop_idx)
+        else:
+            self.alerts.pop()
 
     def _evaluate_contract(self, ep: EndpointRecord) -> None:
         if not self.committed_contract:
@@ -228,112 +314,158 @@ class CollectorState:
     def _decode_b64(val: Any) -> bytes:
         if not val or not isinstance(val, str):
             return b""
+        bounded = val[:MAX_B64_CHARS]
         try:
-            return base64.b64decode(val.encode("ascii"))
+            return base64.b64decode(bounded.encode("ascii"))
         except Exception:
-            return val.encode("utf-8", errors="replace")
+            return bounded.encode("utf-8", errors="replace")
 
     def build_topology(self) -> dict[str, Any]:
-        services: dict[str, int] = {}
-        callers: set[str] = set()
-        endpoints_out: list[dict[str, Any]] = []
-        all_durations: list[int] = []
+        with self._lock:
+            services: dict[str, int] = {}
+            callers: set[str] = set()
+            endpoints_out: list[dict[str, Any]] = []
+            all_durations: list[int] = []
 
-        for key, ep in self.endpoints.items():
-            services[ep.service] = services.get(ep.service, 0) + ep.request_count
-            callers.update(ep.tool_callers)
-            sorted_d = sorted(ep.durations_ns) or [0]
-            all_durations.extend(sorted_d)
-            p50 = sorted_d[len(sorted_d) // 2]
-            p99 = sorted_d[int(len(sorted_d) * 0.99)]
-            endpoints_out.append(
-                {
-                    "id": key,
-                    "service": ep.service,
-                    "runtime": ep.runtime,
-                    "http_method": ep.http_method,
-                    "route_template": ep.route_template,
-                    "endpoint": ep.endpoint_key,
-                    "request_count": ep.request_count,
-                    "p50_ms": round(p50 / 1_000_000, 3),
-                    "p99_ms": round(p99 / 1_000_000, 3),
-                    "status_codes": sorted(ep.status_codes),
-                    "principals": sorted(ep.principals),
-                    "roles": sorted(ep.roles),
-                    "tool_callers": sorted(ep.tool_callers),
-                    "sample_paths": ep.sample_paths,
-                    "request_schema": ep.request_schema,
-                    "response_schema": ep.response_schema,
-                    "leak_count": ep.leak_count,
-                    "is_shadow": ep.is_shadow,
-                    "has_drift": ep.has_drift,
+            for key, ep in self.endpoints.items():
+                services[ep.service] = services.get(ep.service, 0) + ep.request_count
+                callers.update(ep.tool_callers)
+                sorted_d = sorted(ep.durations_ns) or [0]
+                all_durations.extend(sorted_d)
+                p50 = sorted_d[len(sorted_d) // 2]
+                p99 = sorted_d[int(len(sorted_d) * 0.99)]
+                endpoints_out.append(
+                    {
+                        "id": key,
+                        "service": ep.service,
+                        "runtime": ep.runtime,
+                        "http_method": ep.http_method,
+                        "route_template": ep.route_template,
+                        "endpoint": ep.endpoint_key,
+                        "request_count": ep.request_count,
+                        "p50_ms": round(p50 / 1_000_000, 3),
+                        "p99_ms": round(p99 / 1_000_000, 3),
+                        "status_codes": sorted(ep.status_codes),
+                        "principals": sorted(ep.principals),
+                        "roles": sorted(ep.roles),
+                        "tool_callers": sorted(ep.tool_callers),
+                        "tool_caller_attribution": "self-reported",
+                        "sample_paths": ep.sample_paths,
+                        "request_schema": ep.request_schema,
+                        "response_schema": ep.response_schema,
+                        "leak_count": ep.leak_count,
+                        "incomplete_inspection_count": ep.incomplete_inspection_count,
+                        "is_shadow": ep.is_shadow,
+                        "has_drift": ep.has_drift,
+                    }
+                )
+
+            sorted_all = sorted(all_durations) or [0]
+            global_p99_ms = round(sorted_all[int(len(sorted_all) * 0.99)] / 1_000_000, 3)
+
+            return {
+                "kpis": {
+                    "active_endpoints": len(endpoints_out),
+                    "shadow_endpoints": sum(1 for e in endpoints_out if e["is_shadow"]),
+                    "active_leaks": len(self.alerts),
+                    "incomplete_inspections_total": sum(
+                        e["incomplete_inspection_count"] for e in endpoints_out
+                    ),
+                    "dropped_events_total": self.dropped_events_total,
+                    "export_failed_events_total": self.export_failed_events_total,
+                    "p99_ms": global_p99_ms,
+                },
+                "services": [{"id": s, "request_count": count} for s, count in services.items()],
+                "tool_callers": sorted(callers),
+                "endpoints": endpoints_out,
+            }
+
+    def build_openapi(self, service: str | None = None) -> dict[str, Any]:
+        with self._lock:
+            paths: dict[str, Any] = {}
+            for ep in self.endpoints.values():
+                if service and ep.service != service:
+                    continue
+                path_item = paths.setdefault(ep.route_template, {})
+                method_key = ep.http_method.lower()
+                if method_key in path_item:
+                    continue
+                operation: dict[str, Any] = {
+                    "summary": f"{ep.http_method} {ep.route_template}",
+                    "x-argus-service": ep.service,
+                    "responses": {},
                 }
-            )
-
-        sorted_all = sorted(all_durations) or [0]
-        global_p99_ms = round(sorted_all[int(len(sorted_all) * 0.99)] / 1_000_000, 3)
-
-        return {
-            "kpis": {
-                "active_endpoints": len(endpoints_out),
-                "shadow_endpoints": sum(1 for e in endpoints_out if e["is_shadow"]),
-                "active_leaks": len(self.alerts),
-                "dropped_events_total": self.dropped_events_total,
-                "export_failed_events_total": self.export_failed_events_total,
-                "p99_ms": global_p99_ms,
-            },
-            "services": [{"id": s, "request_count": count} for s, count in services.items()],
-            "tool_callers": sorted(callers),
-            "endpoints": endpoints_out,
-        }
-
-    def build_openapi(self) -> dict[str, Any]:
-        paths: dict[str, Any] = {}
-        for ep in self.endpoints.values():
-            path_item = paths.setdefault(ep.route_template, {})
-            operation: dict[str, Any] = {
-                "summary": f"{ep.http_method} {ep.route_template}",
-                "responses": {},
-            }
-            req_content = {
-                media_type: {"schema": acc.schema}
-                for media_type, acc in sorted(ep.request_accumulators.items())
-                if acc.schema
-            }
-            if req_content:
-                operation["requestBody"] = {"content": req_content}
-            for status in sorted(ep.status_codes):
-                resp_obj: dict[str, Any] = {"description": f"Observed HTTP {status}"}
-                resp_content = {
+                req_content = {
                     media_type: {"schema": acc.schema}
-                    for (st, media_type), acc in sorted(ep.response_accumulators.items())
-                    if st == status and acc.schema
+                    for media_type, acc in sorted(ep.request_accumulators.items())
+                    if acc.schema
                 }
-                if resp_content:
-                    resp_obj["content"] = resp_content
-                operation["responses"][str(status)] = resp_obj
-            path_item[ep.http_method.lower()] = operation
+                if req_content:
+                    operation["requestBody"] = {"content": req_content}
+                for status in sorted(ep.status_codes):
+                    resp_obj: dict[str, Any] = {"description": f"Observed HTTP {status}"}
+                    resp_content = {
+                        media_type: {"schema": acc.schema}
+                        for (st, media_type), acc in sorted(ep.response_accumulators.items())
+                        if st == status and acc.schema
+                    }
+                    if resp_content:
+                        resp_obj["content"] = resp_content
+                    operation["responses"][str(status)] = resp_obj
+                path_item[method_key] = operation
 
-        return {
-            "openapi": "3.1.0",
-            "info": {
-                "title": "Argus Living Contract",
-                "version": "0.1.0",
-                "description": "Auto-synthesized from live in-process Runtime Sensor telemetry.",
-            },
-            "paths": paths,
-        }
+            return {
+                "openapi": "3.1.0",
+                "info": {
+                    "title": "Argus Living Contract",
+                    "version": "0.1.0",
+                    "description": "Auto-synthesized from live in-process Runtime Sensor telemetry.",
+                },
+                "paths": paths,
+            }
 
 
-def create_collector_app(state: CollectorState | None = None) -> FastAPI:
+def create_collector_app(
+    state: CollectorState | None = None,
+    *,
+    auth_token: str | None = None,
+) -> FastAPI:
     store = state or CollectorState()
+    expected_token = auth_token if auth_token is not None else (os.environ.get("ARGUS_COLLECTOR_TOKEN") or "").strip()
     app = FastAPI(title="Argus Local Collector", version="0.1.0")
+    app.add_middleware(
+        TrustedHostMiddleware,
+        allowed_hosts=["127.0.0.1", "localhost", "::1", "[::1]", "testserver"],
+    )
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["http://localhost:4000", "http://127.0.0.1:4000"],
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.middleware("http")
+    async def security_guard(request: Request, call_next: Any) -> Any:
+        if request.url.path != "/health":
+            if expected_token:
+                auth_header = request.headers.get("authorization") or ""
+                if not auth_header.startswith("Bearer ") or not hmac.compare_digest(
+                    auth_header[7:], expected_token
+                ):
+                    return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+            if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+                origin = request.headers.get("origin")
+                if origin and origin not in _ALLOWED_ORIGINS:
+                    return JSONResponse(status_code=403, content={"detail": "Forbidden origin"})
+                sec_fetch_site = (request.headers.get("sec-fetch-site") or "").lower()
+                if sec_fetch_site == "cross-site":
+                    return JSONResponse(status_code=403, content={"detail": "Forbidden cross-site request"})
+                ct = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+                if request.url.path in {"/v1/telemetry", "/v1/contract"} and ct != "application/json":
+                    return JSONResponse(status_code=415, content={"detail": "Unsupported Media Type"})
+                if request.url.path == "/v1/reset" and ct and ct != "application/json":
+                    return JSONResponse(status_code=415, content={"detail": "Unsupported Media Type"})
+        return await call_next(request)
 
     @app.get("/health")
     def health() -> dict[str, str]:
@@ -350,15 +482,19 @@ def create_collector_app(state: CollectorState | None = None) -> FastAPI:
 
     @app.get("/v1/alerts")
     def alerts() -> dict[str, Any]:
-        return {"alerts": store.alerts}
+        with store._lock:
+            return {"alerts": list(store.alerts)}
 
     @app.get("/v1/openapi.json")
-    def openapi_spec() -> dict[str, Any]:
-        return store.build_openapi()
+    def openapi_spec(service: str | None = None) -> dict[str, Any]:
+        return store.build_openapi(service=service)
 
     @app.post("/v1/contract")
     def upload_contract(contract: dict[str, Any]) -> dict[str, str]:
-        store.set_contract(contract)
+        try:
+            store.set_contract(contract)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {"status": "contract_loaded"}
 
     @app.post("/v1/reset")

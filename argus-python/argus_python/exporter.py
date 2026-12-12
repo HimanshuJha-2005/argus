@@ -98,6 +98,7 @@ class LoopbackExporter:
         circuit_breaker: CircuitBreaker | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
         allow_remote_collector: bool = False,
+        collector_token: str = "",
     ) -> None:
         if allow_remote_collector or not is_loopback_url(collector_url):
             raise ValueError(
@@ -117,6 +118,7 @@ class LoopbackExporter:
         self._batch_size = batch_size
         self._flush_interval_seconds = flush_interval_seconds
         self._request_timeout_seconds = request_timeout_seconds
+        self._collector_token = collector_token.strip()
         self._breaker = circuit_breaker or CircuitBreaker()
         self._custom_transport = transport
 
@@ -263,12 +265,17 @@ class LoopbackExporter:
 
         try:
             client = self._get_or_create_client()
-            response = await client.post(
+            headers = dict(_JSON_HEADERS)
+            if self._collector_token:
+                headers["Authorization"] = f"Bearer {self._collector_token}"
+            async with client.stream(
+                "POST",
                 self._collector_url,
                 content=payload_bytes,
-                headers=_JSON_HEADERS,
-            )
-            if 200 <= response.status_code < 300:
+                headers=headers,
+            ) as response:
+                status_code = response.status_code
+            if 200 <= status_code < 300:
                 self._breaker.record_success()
                 self._exported_events_total += len(batch)
                 self._export_batches_succeeded += 1
@@ -277,7 +284,7 @@ class LoopbackExporter:
             self._breaker.record_failure()
             self._export_failed_events_total += len(batch)
             self._export_batches_failed += 1
-            self._last_error_type = f"http_{response.status_code}"
+            self._last_error_type = f"http_{status_code}"
             return False
         except asyncio.CancelledError:
             self._export_failed_events_total += len(batch)

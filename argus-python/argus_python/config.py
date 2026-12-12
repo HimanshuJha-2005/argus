@@ -56,6 +56,8 @@ class SensorConfig:
     request_timeout_seconds: float = 1.0
     enable_exporter: bool = True
     allow_remote_collector: bool = False
+    trust_identity_headers: bool = False
+    collector_token: str = ""
     privacy: PrivacyPolicy = field(default_factory=PrivacyPolicy.standard)
 
     def __post_init__(self) -> None:
@@ -117,5 +119,7 @@ class SensorConfig:
             cooldown_seconds=float(source.get("ARGUS_COOLDOWN_SECONDS", 60.0)),
             enable_exporter=_parse_bool(source.get("ARGUS_ENABLE_EXPORTER", "true")),
             allow_remote_collector=_parse_bool(source.get("ARGUS_ALLOW_REMOTE_COLLECTOR", "false")),
+            trust_identity_headers=_parse_bool(source.get("ARGUS_TRUST_IDENTITY_HEADERS", "false")),
+            collector_token=source.get("ARGUS_COLLECTOR_TOKEN", "").strip(),
             privacy=privacy,
         )

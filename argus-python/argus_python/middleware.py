@@ -58,7 +58,7 @@ def _extract_route_template(scope: dict[str, Any]) -> str:
                 base = root_path.rstrip("/")
                 return f"{base}{template}"
             return template
-    return raw_path
+    return "/_unmatched"
 
 
 def _extract_auth_context(scope: dict[str, Any]) -> tuple[str, tuple[str, ...]]:
@@ -156,6 +156,7 @@ class ArgusASGIMiddleware:
             flush_interval_seconds=self.config.flush_interval_seconds,
             request_timeout_seconds=self.config.request_timeout_seconds,
             allow_remote_collector=self.config.allow_remote_collector,
+            collector_token=self.config.collector_token,
         )
 
         self._requests_observed = 0
@@ -326,23 +327,33 @@ class ArgusASGIMiddleware:
                 duration_ns = time.perf_counter_ns() - start_ns
                 raw_req_hdrs = scope.get("headers")
                 principal_id, roles = _extract_auth_context(scope)
+                trust_headers = self.config.trust_identity_headers
                 req_headers, hdr_principal, hdr_roles = self._privacy.sanitize_request_with_auth(
                     raw_req_hdrs,
-                    need_principal=not principal_id,
-                    need_roles=not roles,
+                    need_principal=trust_headers and not principal_id,
+                    need_roles=trust_headers and not roles,
                 )
-                if not principal_id:
+                if not principal_id and trust_headers:
                     principal_id = hdr_principal
-                if not roles:
+                if not roles and trust_headers:
                     roles = hdr_roles
                 resp_headers = self._privacy.sanitize_headers(resp_headers_raw)
                 if self._privacy.mask_principal and principal_id:
-                    principal_id = mask_principal_id(principal_id)
+                    principal_id = mask_principal_id(
+                        principal_id,
+                        key=self._privacy.pseudonym_key,
+                    )
 
+                route_template = _extract_route_template(scope)
+                literal_path = (
+                    str(scope.get("path") or "/unknown")
+                    if self._privacy.capture_literal_path
+                    else route_template
+                )
                 event = TelemetryEvent.create(
                     http_method=str(scope.get("method") or "GET"),
-                    route_template=_extract_route_template(scope),
-                    path=str(scope.get("path") or "/unknown"),
+                    route_template=route_template,
+                    path=literal_path,
                     response_status=status_code,
                     duration_nanos=duration_ns,
                     principal_id=principal_id,
