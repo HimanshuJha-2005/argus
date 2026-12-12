@@ -16,13 +16,18 @@ import static net.bytebuddy.matcher.ElementMatchers.takesArguments;
 public final class ArgusAgent {
 
     public static final int DEFAULT_RING_BUFFER_CAPACITY = 16384;
+    public static final long DEFAULT_MAX_BUFFER_BYTES = 64L * 1024L * 1024L;
 
     private ArgusAgent() {}
 
     public static void premain(String agentArgs, Instrumentation inst) {
-        // 1. Initialize lock-free ring buffer for captured transactions
+        // 1. Initialize lock-free ring buffer with slot and 64 MiB byte budgets
         TelemetryRingBuffer<CapturedTransaction> ringBuffer =
-                TelemetryRingBuffer.create(DEFAULT_RING_BUFFER_CAPACITY);
+                TelemetryRingBuffer.create(
+                        DEFAULT_RING_BUFFER_CAPACITY,
+                        DEFAULT_MAX_BUFFER_BYTES,
+                        tx -> tx.requestPayload().length + tx.responsePayload().length
+                );
         SensorBridge.registerRingBuffer(ringBuffer);
 
         // 2. Start non-blocking loopback exporter to local Collector (unless disabled for in-process tests)

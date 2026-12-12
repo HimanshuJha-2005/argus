@@ -9,10 +9,13 @@ import jakarta.servlet.http.HttpServletRequestWrapper;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.HttpServletResponseWrapper;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.OutputStreamWriter;
+import java.io.InputStreamReader;
 import java.io.PrintWriter;
+import java.io.Writer;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 
 /**
@@ -60,11 +63,17 @@ public final class ArgusPayloadWrappers {
         synchronized boolean isTruncated() {
             return truncated;
         }
+
+        synchronized void reset() {
+            buffer.reset();
+            truncated = false;
+        }
     }
 
     public static final class ArgusRequestWrapper extends HttpServletRequestWrapper {
         private final BoundedCaptureBuffer capture = new BoundedCaptureBuffer();
         private ServletInputStream wrappedStream;
+        private BufferedReader wrappedReader;
 
         public ArgusRequestWrapper(HttpServletRequest request) {
             super(request);
@@ -111,6 +120,24 @@ public final class ArgusPayloadWrappers {
                 }
             };
             return wrappedStream;
+        }
+
+        @Override
+        public BufferedReader getReader() throws IOException {
+            if (wrappedReader != null) {
+                return wrappedReader;
+            }
+            String encoding = getCharacterEncoding();
+            Charset charset = StandardCharsets.UTF_8;
+            if (encoding != null && !encoding.isBlank()) {
+                try {
+                    charset = Charset.forName(encoding);
+                } catch (Exception ignored) {
+                    charset = StandardCharsets.UTF_8;
+                }
+            }
+            wrappedReader = new BufferedReader(new InputStreamReader(getInputStream(), charset));
+            return wrappedReader;
         }
 
         public byte[] capturedBytes() {
@@ -176,13 +203,51 @@ public final class ArgusPayloadWrappers {
         @Override
         public PrintWriter getWriter() throws IOException {
             if (wrappedWriter == null) {
+                PrintWriter delegateWriter = super.getWriter();
                 String encoding = getCharacterEncoding();
-                if (encoding == null || encoding.isBlank()) {
-                    encoding = StandardCharsets.UTF_8.name();
+                Charset charset = StandardCharsets.UTF_8;
+                if (encoding != null && !encoding.isBlank()) {
+                    try {
+                        charset = Charset.forName(encoding);
+                    } catch (Exception ignored) {
+                        charset = StandardCharsets.UTF_8;
+                    }
                 }
-                wrappedWriter = new PrintWriter(new OutputStreamWriter(getOutputStream(), encoding), true);
+                final Charset captureCharset = charset;
+                wrappedWriter = new PrintWriter(new Writer() {
+                    @Override
+                    public void write(char[] cbuf, int off, int len) throws IOException {
+                        if (len > 0) {
+                            byte[] encoded = new String(cbuf, off, len).getBytes(captureCharset);
+                            capture.append(encoded, 0, encoded.length);
+                        }
+                        delegateWriter.write(cbuf, off, len);
+                    }
+
+                    @Override
+                    public void flush() throws IOException {
+                        delegateWriter.flush();
+                    }
+
+                    @Override
+                    public void close() throws IOException {
+                        delegateWriter.close();
+                    }
+                }, false);
             }
             return wrappedWriter;
+        }
+
+        @Override
+        public void resetBuffer() {
+            capture.reset();
+            super.resetBuffer();
+        }
+
+        @Override
+        public void reset() {
+            capture.reset();
+            super.reset();
         }
 
         @Override
@@ -194,9 +259,6 @@ public final class ArgusPayloadWrappers {
         }
 
         public byte[] capturedBytes() {
-            if (wrappedWriter != null) {
-                wrappedWriter.flush();
-            }
             return capture.toByteArray();
         }
 
