@@ -21,6 +21,52 @@ DEFAULT_MAX_SCHEMA_DEPTH = 32
 DEFAULT_MAX_SCHEMA_BYTES = 65_536
 DEFAULT_MAX_ARRAY_ITEMS = 256
 DEFAULT_MAX_OBJECT_KEYS = 512
+DEFAULT_MAX_ACCUMULATED_PROPERTIES = 512
+
+_SENSITIVE_KEY_PATTERNS = (
+    "sk_live_",
+    "sk_test_",
+    "pk_live_",
+    "pk_test_",
+    "AKIA",
+    "ASIA",
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "github_pat_",
+    "AIza",
+    "xoxb-",
+    "xoxp-",
+    "-----BEGIN ",
+    "://",
+)
+
+
+def _is_sensitive_property_name(name: str) -> bool:
+    if "@" in name and "." in name.split("@", 1)[-1]:
+        return True
+    if name.startswith("eyJ") and name.count(".") >= 2:
+        return True
+    return any(pat in name for pat in _SENSITIVE_KEY_PATTERNS)
+
+
+def _count_schema_properties(schema: dict[str, Any]) -> int:
+    total = 0
+    stack: list[dict[str, Any]] = [schema]
+    while stack:
+        cur = stack.pop()
+        props = cur.get("properties")
+        if isinstance(props, dict):
+            total += len(props)
+            for v in props.values():
+                if isinstance(v, dict):
+                    stack.append(v)
+        items = cur.get("items")
+        if isinstance(items, dict):
+            stack.append(items)
+    return total
 
 
 @dataclass(frozen=True, slots=True)
@@ -265,13 +311,17 @@ def _build_schema_iterative(
             sampled_subset |= len(val) > max_object_keys
             props: dict[str, Any] = {}
             if all(type(k) is str for k in val):
-                sorted_items = sorted(val.items())[:max_object_keys]
+                raw_items = sorted(val.items())[:max_object_keys]
             else:
-                sorted_items = sorted(
+                raw_items = sorted(
                     ((str(k), v) for k, v in val.items()),
                     key=lambda kv: kv[0],
                 )[:max_object_keys]
-            keys = [k for k, _ in sorted_items]
+            sorted_items = [
+                ("<redacted_key>" if _is_sensitive_property_name(k) else k, v)
+                for k, v in raw_items
+            ]
+            keys = list(dict.fromkeys(k for k, _ in sorted_items))
             obj_schema: dict[str, Any] = {
                 "type": "object",
                 "properties": props,
@@ -389,9 +439,11 @@ class SchemaAccumulator:
         *,
         max_depth: int = DEFAULT_MAX_SCHEMA_DEPTH,
         max_bytes: int = DEFAULT_MAX_SCHEMA_BYTES,
+        max_total_properties: int = DEFAULT_MAX_ACCUMULATED_PROPERTIES,
     ) -> None:
         self._max_depth = max_depth
         self._max_bytes = max_bytes
+        self._max_total_properties = max(1, max_total_properties)
         self._schema: dict[str, Any] = {}
         self._observation_count = 0
         self._ignored_count = 0
@@ -404,8 +456,14 @@ class SchemaAccumulator:
             is_truncated=is_truncated,
         )
         if result.schema and result.status in {"valid_json", "plain_text"}:
-            self._schema = merge_json_schemas(self._schema, result.schema)
-            self._observation_count += 1
+            merged = merge_json_schemas(self._schema, result.schema)
+            if _count_schema_properties(merged) <= self._max_total_properties:
+                self._schema = merged
+                self._observation_count += 1
+            else:
+                if self._schema.get("type") == "object" and "additionalProperties" not in self._schema:
+                    self._schema["additionalProperties"] = True
+                self._ignored_count += 1
         else:
             self._ignored_count += 1
         return result

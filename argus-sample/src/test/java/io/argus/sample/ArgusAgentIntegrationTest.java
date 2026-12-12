@@ -166,7 +166,9 @@ class ArgusAgentIntegrationTest {
                 tx.statusCode()
         ));
 
-        assertThat(requestReport.hasLeaks()).isFalse();
+        assertThat(requestReport.hasLeaks()).isTrue();
+        assertThat(requestReport.findings())
+                .anyMatch(f -> f.category() == io.argus.core.inspection.FindingCategory.PII_LEAK);
         assertThat(requestReport.inferredSchema())
                 .contains("\"type\":\"object\"")
                 .contains("\"properties\":")
