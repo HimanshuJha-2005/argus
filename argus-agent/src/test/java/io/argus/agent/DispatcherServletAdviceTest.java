@@ -66,7 +66,7 @@ class DispatcherServletAdviceTest {
     }
 
     @Test
-    @DisplayName("Should fallback to literal path when bestMatchingPattern attribute is absent")
+    @DisplayName("Should fallback to /_unmatched when bestMatchingPattern attribute is absent")
     void shouldFallbackToLiteralPathWhenNoPatternFound() {
         HttpServletRequest fakeRequest = createFakeRequest("GET", "/actuator/health", Map.of());
         HttpServletResponse fakeResponse = createFakeResponse(200);
@@ -78,7 +78,7 @@ class DispatcherServletAdviceTest {
 
         assertThat(drained).hasSize(1);
         CapturedTransaction tx = drained.getFirst();
-        assertThat(tx.routeTemplate()).isEqualTo("/actuator/health");
+        assertThat(tx.routeTemplate()).isEqualTo("/_unmatched");
         assertThat(tx.path()).isEqualTo("/actuator/health");
     }
 
@@ -118,8 +118,8 @@ class DispatcherServletAdviceTest {
         assertThat(drained).hasSize(1);
 
         CapturedTransaction tx = drained.getFirst();
-        assertThat(tx.principalId()).isEqualTo("usr_alice");
-        assertThat(tx.roles()).containsExactly("ADMIN", "USER");
+        assertThat(tx.principalId()).isEmpty();
+        assertThat(tx.roles()).isEmpty();
         assertThat(tx.requestHeaders().get("authorization")).isEqualTo("[REDACTED]");
         assertThat(tx.requestHeaders().get("x-api-key")).isEqualTo("[REDACTED]");
         assertThat(tx.requestHeaders().get("content-type")).isEqualTo("application/json");

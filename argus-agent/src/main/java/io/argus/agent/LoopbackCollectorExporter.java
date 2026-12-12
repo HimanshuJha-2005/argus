@@ -31,6 +31,7 @@ public final class LoopbackCollectorExporter {
     private final URI collectorUri;
     private final String serviceName;
     private final String producerId;
+    private final String collectorToken;
     private final HttpClient httpClient;
     private volatile boolean running = false;
     private Thread workerThread;
@@ -46,12 +47,33 @@ public final class LoopbackCollectorExporter {
             String serviceName
     ) {
         this.ringBuffer = ringBuffer;
-        this.collectorUri = URI.create(collectorUrl);
+        URI parsed = URI.create(collectorUrl);
+        if (!Boolean.getBoolean("argus.allow.remote.collector") && !isLoopbackUri(parsed)) {
+            throw new IllegalArgumentException("Collector URL must target local loopback: " + collectorUrl);
+        }
+        this.collectorUri = parsed;
         this.serviceName = serviceName;
         this.producerId = "java-" + ProcessHandle.current().pid();
+        this.collectorToken = System.getProperty("argus.collector.token", "").trim();
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofMillis(500))
                 .build();
+    }
+
+    private static boolean isLoopbackUri(URI uri) {
+        if (uri == null || uri.getScheme() == null) {
+            return false;
+        }
+        String scheme = uri.getScheme().toLowerCase(java.util.Locale.ROOT);
+        if (!scheme.equals("http") && !scheme.equals("https")) {
+            return false;
+        }
+        String host = uri.getHost();
+        if (host == null) {
+            return false;
+        }
+        String lowerHost = host.toLowerCase(java.util.Locale.ROOT);
+        return lowerHost.equals("127.0.0.1") || lowerHost.equals("localhost") || lowerHost.equals("::1") || lowerHost.equals("[::1]");
     }
 
     public boolean isInBypassMode() {
@@ -103,11 +125,14 @@ public final class LoopbackCollectorExporter {
 
         String jsonPayload = toBatchJson(batch, ringBuffer.droppedCount());
         try {
-            HttpRequest request = HttpRequest.newBuilder(collectorUri)
+            HttpRequest.Builder reqBuilder = HttpRequest.newBuilder(collectorUri)
                     .timeout(Duration.ofSeconds(1))
                     .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(jsonPayload, StandardCharsets.UTF_8))
-                    .build();
+                    .POST(HttpRequest.BodyPublishers.ofString(jsonPayload, StandardCharsets.UTF_8));
+            if (!collectorToken.isEmpty()) {
+                reqBuilder.header("Authorization", "Bearer " + collectorToken);
+            }
+            HttpRequest request = reqBuilder.build();
             HttpResponse<Void> response = httpClient.send(request, HttpResponse.BodyHandlers.discarding());
             if (response.statusCode() >= 200 && response.statusCode() < 300) {
                 consecutiveFailures = 0;
@@ -202,7 +227,13 @@ public final class LoopbackCollectorExporter {
                 case '\n' -> out.append("\\n");
                 case '\r' -> out.append("\\r");
                 case '\t' -> out.append("\\t");
-                default -> out.append(c);
+                default -> {
+                    if (c < 0x20) {
+                        out.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        out.append(c);
+                    }
+                }
             }
         }
         return out.toString();

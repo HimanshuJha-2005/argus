@@ -84,7 +84,7 @@ public final class DispatcherServletAdvice {
         Object patternAttr = request.getAttribute(BEST_MATCHING_PATTERN_ATTR);
         String routeTemplate = (patternAttr != null && !patternAttr.toString().isBlank())
                 ? patternAttr.toString()
-                : (path != null ? path : "/unknown");
+                : "/_unmatched";
 
         int status = response.getStatus();
 
@@ -145,6 +145,9 @@ public final class DispatcherServletAdvice {
         if (principal != null && principal.getName() != null && !principal.getName().isBlank()) {
             return principal.getName();
         }
+        if (!Boolean.getBoolean("argus.trust.identity.headers")) {
+            return "";
+        }
         String headerPrincipal = request.getHeader("x-principal-id");
         if (headerPrincipal == null) {
             headerPrincipal = request.getHeader("X-Principal-Id");
@@ -153,6 +156,9 @@ public final class DispatcherServletAdvice {
     }
 
     private static List<String> extractRoles(HttpServletRequest request) {
+        if (!Boolean.getBoolean("argus.trust.identity.headers")) {
+            return List.of();
+        }
         String rawRoles = request.getHeader("x-principal-roles");
         if (rawRoles == null) {
             rawRoles = request.getHeader("X-Principal-Roles");
@@ -179,6 +185,14 @@ public final class DispatcherServletAdvice {
                 || lowerKey.equals("x-api-key")
                 || lowerKey.contains("token")
                 || lowerKey.contains("secret")
-                || lowerKey.contains("password");
+                || lowerKey.contains("password")
+                || lowerKey.contains("passwd")
+                || lowerKey.contains("credential")
+                || lowerKey.contains("private-key")
+                || lowerKey.contains("apikey")
+                || lowerKey.contains("session")
+                || lowerKey.contains("auth")
+                || lowerKey.contains("bearer")
+                || lowerKey.contains("jwt");
     }
 }
