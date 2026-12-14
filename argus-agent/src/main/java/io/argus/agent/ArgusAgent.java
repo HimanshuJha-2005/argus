@@ -48,6 +48,7 @@ public final class ArgusAgent {
 
     public static AgentBuilder buildAgentBuilder() {
         return new AgentBuilder.Default()
+                .with(AgentBuilder.Listener.StreamWriting.toSystemError().withErrorsOnly())
                 .type(named("org.springframework.web.servlet.DispatcherServlet"))
                 .transform((builder, typeDescription, classLoader, module, protectionDomain) ->
                         builder.method(named("doDispatch").and(takesArguments(2)))
