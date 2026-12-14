@@ -70,7 +70,7 @@ public final class ArgusPayloadWrappers {
         }
     }
 
-    public static final class ArgusRequestWrapper extends HttpServletRequestWrapper {
+    public static final class ArgusRequestWrapper extends HttpServletRequestWrapper implements CapturedPayload {
         private final BoundedCaptureBuffer capture = new BoundedCaptureBuffer();
         private ServletInputStream wrappedStream;
         private BufferedReader wrappedReader;
@@ -149,7 +149,7 @@ public final class ArgusPayloadWrappers {
         }
     }
 
-    public static final class ArgusResponseWrapper extends HttpServletResponseWrapper {
+    public static final class ArgusResponseWrapper extends HttpServletResponseWrapper implements CapturedPayload {
         private final BoundedCaptureBuffer capture = new BoundedCaptureBuffer();
         private ServletOutputStream wrappedStream;
         private PrintWriter wrappedWriter;
