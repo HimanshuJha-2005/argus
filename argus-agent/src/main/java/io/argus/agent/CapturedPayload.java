@@ -1,0 +1,11 @@
+package io.argus.agent;
+
+/**
+ * Pure-JDK bridge interface shared between the agent classloader and target application classloaders.
+ */
+public interface CapturedPayload {
+
+    byte[] capturedBytes();
+
+    boolean isPayloadTruncated();
+}
