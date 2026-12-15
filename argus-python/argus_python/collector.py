@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import base64
 import hmac
+import math
 import os
 import threading
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -65,6 +67,7 @@ class EndpointRecord:
     incomplete_inspection_count: int = 0
     is_shadow: bool = False
     has_drift: bool = False
+    drift_reasons: list[str] = field(default_factory=list)
 
     @property
     def endpoint_key(self) -> str:
@@ -277,22 +280,183 @@ class CollectorState:
         else:
             self.alerts.pop()
 
+    @staticmethod
+    def _contract_base_prefixes(contract: dict[str, Any]) -> list[str]:
+        prefixes: list[str] = []
+        seen: set[str] = set()
+        servers = contract.get("servers")
+        if isinstance(servers, list):
+            for srv in servers:
+                if not isinstance(srv, dict) or not srv.get("url"):
+                    continue
+                raw_path = urlparse(str(srv["url"])).path.rstrip("/")
+                if not raw_path or raw_path == "/":
+                    continue
+                parts = [p for p in raw_path.split("/") if p]
+                for i in range(len(parts)):
+                    cand = "/" + "/".join(parts[i:])
+                    if cand not in seen:
+                        seen.add(cand)
+                        prefixes.append(cand)
+        return prefixes
+
+    @classmethod
+    def _resolve_path_spec(cls, contract: dict[str, Any], route_template: str) -> dict[str, Any] | None:
+        paths = contract.get("paths") or {}
+        direct = paths.get(route_template)
+        if isinstance(direct, dict):
+            return direct
+        for prefix in cls._contract_base_prefixes(contract):
+            if route_template.startswith(prefix + "/"):
+                stripped = route_template[len(prefix):]
+                candidate = paths.get(stripped)
+                if isinstance(candidate, dict):
+                    return candidate
+        return None
+
+    @staticmethod
+    def _resolve_schema(contract: dict[str, Any], schema: Any, seen_refs: frozenset[str] = frozenset()) -> dict[str, Any]:
+        if not isinstance(schema, dict):
+            return {}
+        ref = schema.get("$ref")
+        if isinstance(ref, str) and ref.startswith("#/") and ref not in seen_refs:
+            target: Any = contract
+            for part in ref[2:].split("/"):
+                unescaped = part.replace("~1", "/").replace("~0", "~")
+                if isinstance(target, dict) and unescaped in target:
+                    target = target[unescaped]
+                else:
+                    target = None
+                    break
+            if isinstance(target, dict):
+                return CollectorState._resolve_schema(contract, target, seen_refs | {ref})
+        return schema
+
+    @classmethod
+    def _schema_types(cls, schema: dict[str, Any]) -> set[str]:
+        raw_type = schema.get("type")
+        types: set[str] = set()
+        if isinstance(raw_type, str):
+            types.add(raw_type)
+        elif isinstance(raw_type, list):
+            types.update(str(t) for t in raw_type)
+        if schema.get("nullable") is True:
+            types.add("null")
+        return types
+
+    @classmethod
+    def _find_schema_drift(
+        cls,
+        contract: dict[str, Any],
+        declared: Any,
+        observed: Any,
+        *,
+        path: str = "",
+        seen_refs: frozenset[str] = frozenset(),
+    ) -> list[str]:
+        dec = cls._resolve_schema(contract, declared, seen_refs)
+        obs = observed if isinstance(observed, dict) else {}
+        if not dec or not obs:
+            return []
+
+        reasons: list[str] = []
+        dec_types = cls._schema_types(dec)
+        obs_types = cls._schema_types(obs)
+        if dec_types and obs_types:
+            # JSON Schema / OpenAPI allows integers where "number" is declared.
+            allowed_obs = set(dec_types)
+            if "number" in allowed_obs:
+                allowed_obs.add("integer")
+            if not obs_types.issubset(allowed_obs):
+                loc = path or "<root>"
+                reasons.append(f"type mismatch at '{loc}': declared {sorted(dec_types)}, observed {sorted(obs_types)}")
+                return reasons
+
+        if "object" in dec_types and "object" in obs_types:
+            dec_props = dec.get("properties")
+            obs_props = obs.get("properties")
+            if isinstance(dec_props, dict) and isinstance(obs_props, dict):
+                allow_extra = bool(dec.get("additionalProperties"))
+                if not allow_extra:
+                    for key in sorted(obs_props):
+                        if key not in dec_props:
+                            field_loc = f"{path}.{key}" if path else key
+                            reasons.append(f"undocumented property '{field_loc}'")
+                for req_key in dec.get("required") or []:
+                    if req_key not in obs_props:
+                        field_loc = f"{path}.{req_key}" if path else req_key
+                        reasons.append(f"missing required property '{field_loc}'")
+                for key, obs_child in obs_props.items():
+                    if key in dec_props:
+                        child_loc = f"{path}.{key}" if path else key
+                        reasons.extend(
+                            cls._find_schema_drift(
+                                contract, dec_props[key], obs_child, path=child_loc, seen_refs=seen_refs
+                            )
+                        )
+
+        if "array" in dec_types and "array" in obs_types and "items" in dec and "items" in obs:
+            item_loc = f"{path}[]" if path else "[]"
+            reasons.extend(
+                cls._find_schema_drift(
+                    contract, dec["items"], obs["items"], path=item_loc, seen_refs=seen_refs
+                )
+            )
+        return reasons
+
+    @staticmethod
+    def _media_spec_matches(declared_content: dict[str, Any], media_type: str) -> dict[str, Any] | None:
+        if media_type in declared_content and isinstance(declared_content[media_type], dict):
+            return declared_content[media_type]
+        type_prefix = media_type.split("/", 1)[0] + "/*" if "/" in media_type else "*/*"
+        for wildcard in (type_prefix, "*/*"):
+            if wildcard in declared_content and isinstance(declared_content[wildcard], dict):
+                return declared_content[wildcard]
+        return None
+
     def _evaluate_contract(self, ep: EndpointRecord) -> None:
         if not self.committed_contract:
             ep.is_shadow = False
             ep.has_drift = False
+            ep.drift_reasons = []
             return
-        paths = self.committed_contract.get("paths") or {}
-        path_spec = paths.get(ep.route_template)
+        path_spec = self._resolve_path_spec(self.committed_contract, ep.route_template)
         if not isinstance(path_spec, dict) or ep.http_method.lower() not in path_spec:
             ep.is_shadow = True
             ep.has_drift = False
+            ep.drift_reasons = []
             return
         ep.is_shadow = False
         op_spec = path_spec[ep.http_method.lower()]
-        declared_statuses = {str(k) for k in (op_spec.get("responses") or {}).keys()}
+        responses_spec = op_spec.get("responses") or {}
+        declared_statuses = {str(k) for k in responses_spec.keys()}
         observed_statuses = {str(s) for s in ep.status_codes}
-        ep.has_drift = bool(declared_statuses and not observed_statuses.issubset(declared_statuses))
+
+        reasons: list[str] = []
+        if declared_statuses and "default" not in declared_statuses:
+            undeclared = sorted(observed_statuses - declared_statuses)
+            if undeclared:
+                reasons.append(f"undeclared HTTP status(es): {', '.join(undeclared)}")
+
+        for (status, media_type), acc in sorted(ep.response_accumulators.items()):
+            resp_spec = responses_spec.get(str(status)) or responses_spec.get("default")
+            if not isinstance(resp_spec, dict):
+                continue
+            declared_content = resp_spec.get("content")
+            if not isinstance(declared_content, dict) or not declared_content:
+                continue
+            media_entry = self._media_spec_matches(declared_content, media_type)
+            if media_entry is None:
+                reasons.append(f"HTTP {status}: undeclared media type '{media_type}'")
+                continue
+            if acc.schema and isinstance(media_entry.get("schema"), dict):
+                for detail in self._find_schema_drift(
+                    self.committed_contract, media_entry["schema"], acc.schema
+                ):
+                    reasons.append(f"HTTP {status}: {detail}")
+
+        ep.drift_reasons = list(dict.fromkeys(reasons))[:20]
+        ep.has_drift = bool(ep.drift_reasons)
 
     @staticmethod
     def _detect_tool_caller(headers: dict[str, Any]) -> str:
@@ -320,20 +484,30 @@ class CollectorState:
         except Exception:
             return bounded.encode("utf-8", errors="replace")
 
+    @staticmethod
+    def _percentile_ns(sorted_vals: list[int], quantile: float) -> int:
+        if not sorted_vals:
+            return 0
+        idx = min(len(sorted_vals) - 1, max(0, math.ceil(quantile * len(sorted_vals)) - 1))
+        return sorted_vals[idx]
+
     def build_topology(self) -> dict[str, Any]:
         with self._lock:
             services: dict[str, int] = {}
             callers: set[str] = set()
             endpoints_out: list[dict[str, Any]] = []
             all_durations: list[int] = []
+            warm_durations: list[int] = []
 
             for key, ep in self.endpoints.items():
                 services[ep.service] = services.get(ep.service, 0) + ep.request_count
                 callers.update(ep.tool_callers)
                 sorted_d = sorted(ep.durations_ns) or [0]
                 all_durations.extend(sorted_d)
-                p50 = sorted_d[len(sorted_d) // 2]
-                p99 = sorted_d[int(len(sorted_d) * 0.99)]
+                if len(ep.durations_ns) > 1:
+                    warm_durations.extend(ep.durations_ns[1:])
+                p50 = self._percentile_ns(sorted_d, 0.50)
+                p99 = self._percentile_ns(sorted_d, 0.99)
                 endpoints_out.append(
                     {
                         "id": key,
@@ -357,11 +531,15 @@ class CollectorState:
                         "incomplete_inspection_count": ep.incomplete_inspection_count,
                         "is_shadow": ep.is_shadow,
                         "has_drift": ep.has_drift,
+                        "drift_reasons": list(ep.drift_reasons),
                     }
                 )
 
             sorted_all = sorted(all_durations) or [0]
-            global_p99_ms = round(sorted_all[int(len(sorted_all) * 0.99)] / 1_000_000, 3)
+            sorted_warm = sorted(warm_durations) if warm_durations else sorted_all
+            global_p50_ms = round(self._percentile_ns(sorted_all, 0.50) / 1_000_000, 3)
+            global_p99_ms = round(self._percentile_ns(sorted_all, 0.99) / 1_000_000, 3)
+            steady_p99_ms = round(self._percentile_ns(sorted_warm, 0.99) / 1_000_000, 3)
 
             return {
                 "kpis": {
@@ -373,7 +551,9 @@ class CollectorState:
                     ),
                     "dropped_events_total": self.dropped_events_total,
                     "export_failed_events_total": self.export_failed_events_total,
+                    "p50_ms": global_p50_ms,
                     "p99_ms": global_p99_ms,
+                    "steady_p99_ms": steady_p99_ms,
                 },
                 "services": [{"id": s, "request_count": count} for s, count in services.items()],
                 "tool_callers": sorted(callers),
