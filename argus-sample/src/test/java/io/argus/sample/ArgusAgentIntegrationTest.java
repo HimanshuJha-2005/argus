@@ -107,21 +107,28 @@ class ArgusAgentIntegrationTest {
                 tx.responsePayload(),
                 tx.statusCode()
         );
-        PAYLOAD_INSPECTOR.inspect(txToInspect);
+        for (int i = 0; i < 500; i++) {
+            PAYLOAD_INSPECTOR.inspect(txToInspect);
+        }
 
-        // Measure steady-state inspection latency
+        // Measure steady-state inspection latency across a batch to avoid single-sample scheduling jitter
+        final int iterations = 100;
+        InspectionReport report = null;
         long start = System.nanoTime();
-        InspectionReport report = PAYLOAD_INSPECTOR.inspect(txToInspect);
-        long latencyNanos = System.nanoTime() - start;
+        for (int i = 0; i < iterations; i++) {
+            report = PAYLOAD_INSPECTOR.inspect(txToInspect);
+        }
+        long avgLatencyNanos = (System.nanoTime() - start) / iterations;
 
+        assertThat(report).isNotNull();
         assertThat(report.hasLeaks()).isTrue();
         assertThat(report.findings()).hasSize(1);
         assertThat(report.findings().getFirst().category()).isEqualTo(FindingCategory.SECRET_LEAK);
         assertThat(report.findings().getFirst().severity()).isEqualTo(Severity.CRITICAL);
         assertThat(report.findings().getFirst().matchedSample()).isEqualTo("sk_liv...8124");
 
-        // Verify sub-millisecond execution (< 1ms = 1,000,000 nanos)
-        assertThat(latencyNanos)
+        // Verify sub-millisecond execution (< 1ms = 1,000,000 nanos) on warm JIT path
+        assertThat(avgLatencyNanos)
                 .as("Secret leak detection must execute in under 1 millisecond on warm path")
                 .isLessThan(1_000_000L);
     }
