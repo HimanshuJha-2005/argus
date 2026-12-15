@@ -35,6 +35,11 @@ def evaluate_gate(
         failures.append(f"{shadow_count} undocumented shadow endpoint(s) detected")
     if fail_on_drift and drift_count > 0:
         failures.append(f"{drift_count} endpoint(s) with OpenAPI contract drift")
+        for ep in endpoints:
+            if ep.get("has_drift"):
+                reasons = ep.get("drift_reasons") or []
+                detail = "; ".join(str(r) for r in reasons[:5]) if reasons else "schema/status drift"
+                failures.append(f"  {ep.get('endpoint', '<unknown>')}: {detail}")
 
     if failures:
         print("[ARGUS CI GATE] FAILED:")
