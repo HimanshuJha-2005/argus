@@ -197,3 +197,194 @@ def test_collector_surfaces_inspection_truncation_and_suppression_on_alerts():
     assert len(alerts) >= 1
     assert alerts[0]["inspection_truncated"] is True
     assert "findings_suppressed" in alerts[0]
+
+
+def test_collector_normalizes_openapi_server_and_context_base_paths():
+    state = CollectorState()
+    app = create_collector_app(state)
+    client = TestClient(app)
+
+    ev_api = TelemetryEvent.create(
+        http_method="GET",
+        route_template="/api/owners/{ownerId}",
+        path="/api/owners/1",
+        response_status=200,
+        duration_nanos=2_000_000,
+        response_payload=b'{"id": 1, "firstName": "George"}',
+    )
+    ev_prefixed = TelemetryEvent.create(
+        http_method="GET",
+        route_template="/petclinic/api/owners/{ownerId}",
+        path="/petclinic/api/owners/2",
+        response_status=200,
+        duration_nanos=2_000_000,
+        response_payload=b'{"id": 2, "firstName": "Betty"}',
+    )
+    ev_shadow = TelemetryEvent.create(
+        http_method="GET",
+        route_template="/api/internal/unlisted",
+        path="/api/internal/unlisted",
+        response_status=200,
+        duration_nanos=1_000_000,
+        response_payload=b'{"ok": true}',
+    )
+
+    client.post(
+        "/v1/telemetry",
+        json={
+            "service": "petclinic",
+            "runtime": "java-bytebuddy",
+            "events": [ev_api.to_wire_dict(), ev_prefixed.to_wire_dict(), ev_shadow.to_wire_dict()],
+        },
+    )
+    client.post(
+        "/v1/contract",
+        json={
+            "openapi": "3.0.3",
+            "servers": [{"url": "http://localhost:9966/petclinic/api"}],
+            "paths": {
+                "/owners/{ownerId}": {
+                    "get": {"responses": {"200": {"description": "OK"}}}
+                }
+            },
+        },
+    )
+
+    topo = client.get("/v1/topology").json()
+    by_route = {ep["route_template"]: ep for ep in topo["endpoints"]}
+    assert by_route["/api/owners/{ownerId}"]["is_shadow"] is False
+    assert by_route["/api/owners/{ownerId}"]["has_drift"] is False
+    assert by_route["/petclinic/api/owners/{ownerId}"]["is_shadow"] is False
+    assert by_route["/api/internal/unlisted"]["is_shadow"] is True
+
+
+def test_collector_detects_field_level_and_media_type_schema_drift():
+    state = CollectorState()
+    app = create_collector_app(state)
+    client = TestClient(app)
+
+    client.post(
+        "/v1/contract",
+        json={
+            "openapi": "3.0.3",
+            "components": {
+                "schemas": {
+                    "Owner": {
+                        "type": "object",
+                        "required": ["id", "firstName"],
+                        "properties": {
+                            "id": {"type": "integer"},
+                            "firstName": {"type": "string"},
+                        },
+                    },
+                    "SimpleError": {
+                        "type": "object",
+                        "properties": {"error": {"type": "string"}},
+                    },
+                }
+            },
+            "paths": {
+                "/api/owners": {
+                    "post": {
+                        "responses": {
+                            "201": {
+                                "description": "Created",
+                                "content": {
+                                    "application/json": {
+                                        "schema": {"$ref": "#/components/schemas/Owner"}
+                                    }
+                                },
+                            },
+                            "400": {
+                                "description": "Bad Request",
+                                "content": {
+                                    "application/json": {
+                                        "schema": {"$ref": "#/components/schemas/SimpleError"}
+                                    }
+                                },
+                            },
+                        }
+                    }
+                }
+            },
+        },
+    )
+
+    # Undocumented field ("debugToken"), type mismatch ("id" is string), and undeclared problem+json on 400
+    ev_201 = TelemetryEvent.create(
+        http_method="POST",
+        route_template="/api/owners",
+        path="/api/owners",
+        response_status=201,
+        duration_nanos=2_000_000,
+        response_headers={"content-type": "application/json"},
+        response_payload=b'{"id": "usr_1", "firstName": "Alice", "debugToken": "internal_only"}',
+    )
+    ev_400 = TelemetryEvent.create(
+        http_method="POST",
+        route_template="/api/owners",
+        path="/api/owners",
+        response_status=400,
+        duration_nanos=2_000_000,
+        response_headers={"content-type": "application/problem+json"},
+        response_payload=b'{"title": "Bad Request", "schemaValidationErrors": []}',
+    )
+
+    client.post(
+        "/v1/telemetry",
+        json={
+            "service": "petclinic",
+            "runtime": "java-bytebuddy",
+            "events": [ev_201.to_wire_dict(), ev_400.to_wire_dict()],
+        },
+    )
+
+    topo = client.get("/v1/topology").json()
+    ep = topo["endpoints"][0]
+    assert ep["is_shadow"] is False
+    assert ep["has_drift"] is True
+    reasons = " | ".join(ep.get("drift_reasons") or [])
+    assert "debugToken" in reasons
+    assert "application/problem+json" in reasons
+
+
+def test_collector_separates_cold_start_spike_from_steady_state_p99():
+    state = CollectorState()
+    app = create_collector_app(state)
+    client = TestClient(app)
+
+    events = [
+        TelemetryEvent.create(
+            http_method="GET",
+            route_template="/api/owners",
+            path="/api/owners",
+            response_status=200,
+            duration_nanos=4_800_000_000,  # 4.8s cold start first hit
+            response_payload=b"[]",
+        )
+    ]
+    for _ in range(10):
+        events.append(
+            TelemetryEvent.create(
+                http_method="GET",
+                route_template="/api/owners",
+                path="/api/owners",
+                response_status=200,
+                duration_nanos=2_000_000,  # 2ms steady state
+                response_payload=b"[]",
+            )
+        )
+
+    client.post(
+        "/v1/telemetry",
+        json={
+            "service": "petclinic",
+            "runtime": "java-bytebuddy",
+            "events": [e.to_wire_dict() for e in events],
+        },
+    )
+
+    kpis = client.get("/v1/topology").json()["kpis"]
+    assert kpis["p50_ms"] == 2.0
+    assert kpis["steady_p99_ms"] == 2.0
+    assert kpis["p99_ms"] == 4800.0
