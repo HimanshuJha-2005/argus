@@ -71,6 +71,10 @@
                                     <pattern>net.bytebuddy</pattern>
                                     <shadedPattern>io.argus.agent.shadow.net.bytebuddy</shadedPattern>
                                 </relocation>
+                                <relocation>
+                                    <pattern>com.fasterxml.jackson</pattern>
+                                    <shadedPattern>io.argus.agent.shadow.com.fasterxml.jackson</shadedPattern>
+                                </relocation>
                             </relocations>
                             <filters>
                                 <filter>
