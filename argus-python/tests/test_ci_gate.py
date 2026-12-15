@@ -99,3 +99,23 @@ def test_ci_gate_fails_on_shadow_endpoint_and_contract_drift():
         alerts=client.get("/v1/alerts").json()["alerts"],
     )
     assert code == 1
+
+
+def test_ci_gate_reports_field_level_drift_reasons(capsys):
+    gate = _load_gate_module()
+    code = gate.evaluate_gate(
+        topology={
+            "kpis": {"shadow_endpoints": 0},
+            "endpoints": [
+                {
+                    "endpoint": "POST /api/owners",
+                    "has_drift": True,
+                    "drift_reasons": ["HTTP 201: undocumented property 'debugToken'"],
+                }
+            ],
+        },
+        alerts=[],
+    )
+    assert code == 1
+    out = capsys.readouterr().out
+    assert "debugToken" in out
