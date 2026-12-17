@@ -3,10 +3,20 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <script>
+      // Resolve the palette before the first paint, including when storage is blocked.
+      let theme
+      try { theme = localStorage.getItem('argus-theme') } catch {}
+      if (theme !== 'dark' && theme !== 'light') {
+        theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+      }
+      document.documentElement.dataset.theme = theme
+      document.documentElement.style.colorScheme = theme
+    </script>
     <title>Argus — Runtime API Security & Contract Sentinel</title>
   </head>
   <body class="antialiased">
-    <div id="root"></div>
+    <div id="root"><noscript>Argus inspects Java and Python traffic locally. <a href="https://github.com/HimanshuJha-2005/argus#quickstart">Read the quickstart</a>.</noscript></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -41,3 +41,6 @@ venv/
 node_modules/
 dist/
 *.tsbuildinfo
+
+# Local landing page design reviews and screenshots
+/argus-ui/.hallmark/
