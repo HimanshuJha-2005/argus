@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import puppeteer from 'puppeteer-core'
 import { createServer } from 'vite'
 
-const server = await createServer({ server: { port: 0, strictPort: false } })
+const server = await createServer({ server: { port: 0, strictPort: false, watch: null } })
 let browser
 try {
   await server.listen()
@@ -52,8 +52,12 @@ try {
   assert.equal(await frame(), paused)
   await page.click('[aria-label="Show Contract Drift"]')
   assert.notEqual(await frame(), paused)
+  assert.match(await page.$eval('.film', el => el.innerText), /undeclared 500/)
   await page.focus('[aria-label="Animation position"]')
   await page.keyboard.press('Home')
+  await page.keyboard.press('ArrowRight')
+  assert.equal(await page.$eval('.timeline', el => el.valueAsNumber), 1)
+  assert.match(await page.$eval('.timeline', el => el.getAttribute('aria-valuetext')), /1 second/)
   assert.equal(await page.$eval('.transport [aria-pressed=true]', el => el.innerText), 'Contract')
   assert.ok(await page.$('[aria-label="Play animation"]'))
   await page.click('[aria-label="Play animation"]')
@@ -74,6 +78,9 @@ try {
   await page.click('.hero [aria-label="Copy Python snippet"]')
   await page.waitForFunction(() => window.copied?.includes('ArgusASGIMiddleware'))
   assert.equal(await page.$eval('#architecture .switches button[aria-pressed=true]', el => el.innerText), 'Python')
+  await page.locator('#architecture .switches button:last-child').click()
+  assert.match(await page.$eval('#architecture pre', el => el.innerText), /mkdir -p target\/argus/)
+  assert.equal(await page.$eval('.languages [aria-pressed=true]', el => el.innerText), 'Python')
   await page.click('.hero [aria-label="Java example"]')
   await page.click('.hero [aria-label="Copy Java command"]')
   await page.waitForFunction(() => window.copied?.includes('-javaagent'))
@@ -87,6 +94,10 @@ try {
       assert.equal(await background(), light)
       await page.click(themeButton)
       await waitForTheme(true)
+      assert.ok(await page.$eval('.hero .copy', el => Math.min(el.offsetWidth, el.offsetHeight) >= 44))
+      await page.click('button[aria-label="Open menu"]')
+      await page.mouse.click(8, 520)
+      assert.equal(await page.$eval('nav', n => n.getBoundingClientRect().height), 0)
       await page.focus('button[aria-label="Open menu"]')
       await page.keyboard.press('Enter')
       await page.keyboard.press('Escape')
@@ -98,6 +109,8 @@ try {
       assert.equal(await page.$eval('th.chosen', n => n.innerText), 'Network capture')
     }
     if (width === 1280) {
+      await page.click('#comparison thead th:last-child button')
+      assert.equal(await page.$eval('#comparison th.chosen', el => el.innerText), 'Network capture')
       await page.evaluate(() => window.scrollTo(0, 0))
       assert.ok(await page.$eval('.hero .command', n => n.getBoundingClientRect().bottom <= 800))
     }
@@ -150,6 +163,29 @@ try {
   await Promise.all([page.waitForNavigation(), page.click('header .brand')])
   await page.waitForSelector('h1')
   assert.equal(await page.$eval('h1', el => el.innerText), 'See what your APIs actually ship.')
+  assert.equal(await page.$eval('link[rel=icon]', el => el.getAttribute('href')), '/favicon.svg')
+  assert.match(await page.$eval('#benchmarks', el => el.innerText), /124/)
+  await click('Masked findings')
+  await page.waitForFunction(() => document.querySelector('#console img')?.naturalWidth === 1280, {timeout: 3000})
+  assert.match(await page.$eval('#console img', el => el.src), /console-findings/)
+  await click('Topology')
+  await page.waitForFunction(() => document.querySelector('#console img').naturalHeight === 880)
+  await page.click('.hero [aria-label="Python example"]')
+  await Promise.all([page.waitForNavigation(), page.click('.setup-link')])
+  await page.waitForSelector('main.quickstart')
+  assert.match(await page.$eval('main', el => el.innerText), /examples.sample_fastapi/)
+  await click('Java')
+  await page.waitForFunction(() => document.body.innerText.includes('argus-sample-0.1.0-SNAPSHOT.jar'))
+  await click('Copy service command')
+  await page.waitForFunction(() => window.copied?.includes('-javaagent:'))
+  for (const width of [320, 375, 768, 1280]) {
+    await page.setViewport({width, height: 800})
+    assert.equal(await page.evaluate(() => document.body.scrollWidth), width)
+    assert.ok(await page.$$eval('main pre', nodes => nodes.every(n => n.scrollWidth <= n.clientWidth + 1)))
+  }
+  await page.reload()
+  await page.waitForSelector('main.quickstart')
+  assert.equal(await page.$eval('button[aria-pressed=true][data-runtime]', el => el.innerText), 'Java')
   assert.deepEqual(errors, [])
 } finally {
   await Promise.all([browser?.close(), server.close()])
