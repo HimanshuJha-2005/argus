@@ -9,6 +9,12 @@ npm run dev
 
 Open [the local preview](http://127.0.0.1:4000/). The page uses built-in examples and local fonts. No running Collector is required.
 
+## Local setup guide
+
+Open [Python setup](http://127.0.0.1:4000/quickstart?runtime=python) or [Java setup](http://127.0.0.1:4000/quickstart?runtime=java). Vite serves both paths from the same app. A static preview server needs to return `index.html` for `/quickstart` on direct visits and reloads.
+
+The Runtime Console screenshots show the console from commit `64385c8` connected to a local Collector during six requests to three FastAPI sample Endpoints. The landing page loads local WebP files and does not poll a Collector.
+
 ## Verify changes
 
 ```sh
