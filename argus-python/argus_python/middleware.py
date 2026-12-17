@@ -38,26 +38,41 @@ class SensorStats:
 
 def _extract_route_template(scope: dict[str, Any]) -> str:
     raw_path = str(scope.get("path") or "/unknown")
+    template: str | None = None
+
+    # FastAPI >= 0.165 nested APIRouters store the full prefixed template on
+    # scope["fastapi"]["effective_route_context"] while scope["route"] keeps the local leaf path.
+    fastapi_ctx = scope.get("fastapi")
+    if isinstance(fastapi_ctx, dict):
+        eff = fastapi_ctx.get("effective_route_context")
+        if eff is not None:
+            eff_tpl = getattr(eff, "path_format", None) or getattr(eff, "path", None)
+            if isinstance(eff_tpl, str) and eff_tpl:
+                template = eff_tpl
+
     route = scope.get("route")
-    if route is not None:
+    if template is None and route is not None:
         # Prefer OpenAPI-normalized path_format (strips type converters and includes Mount {path})
-        template = getattr(route, "path_format", None) or getattr(route, "path", None)
-        if isinstance(template, str) and template:
-            root_path = scope.get("root_path")
-            is_mount_route = hasattr(route, "routes") or (
-                getattr(route, "app", None) is not None
-                and getattr(route, "app", None) is scope.get("endpoint")
-            )
-            if (
-                not is_mount_route
-                and isinstance(root_path, str)
-                and root_path
-                and raw_path.startswith(root_path)
-                and (raw_path == root_path or raw_path[len(root_path) : len(root_path) + 1] == "/")
-            ):
-                base = root_path.rstrip("/")
-                return f"{base}{template}"
-            return template
+        route_tpl = getattr(route, "path_format", None) or getattr(route, "path", None)
+        if isinstance(route_tpl, str) and route_tpl:
+            template = route_tpl
+
+    if template is not None:
+        root_path = scope.get("root_path")
+        is_mount_route = route is not None and (
+            hasattr(route, "routes")
+            or (getattr(route, "app", None) is not None and getattr(route, "app", None) is scope.get("endpoint"))
+        )
+        if (
+            not is_mount_route
+            and isinstance(root_path, str)
+            and root_path
+            and raw_path.startswith(root_path)
+            and (raw_path == root_path or raw_path[len(root_path) : len(root_path) + 1] == "/")
+        ):
+            base = root_path.rstrip("/")
+            return f"{base}{template}"
+        return template
     return "/_unmatched"
 
 
