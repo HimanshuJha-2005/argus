@@ -1,4 +1,6 @@
 import { flushSync } from 'react-dom'
+import { Quickstart } from './Quickstart'
+import { ConsolePreview } from './landing/ConsolePreview'
 import { ContractMotion } from './landing/ContractMotion'
 import { useEffect, useRef, useState } from 'react'
 import { Github, Menu, Moon, Sun, X, Terminal, ChevronDown } from 'lucide-react'
@@ -9,8 +11,10 @@ import { InteractiveShowcase } from './landing/InteractiveShowcase'
 import { CopyButton } from './landing/CopyButton'
 
 const github = 'https://github.com/HimanshuJha-2005/argus'
+const jar = '-jar service.jar'
+const java = 'java -javaagent:argus-agent.jar '
 const examples = {
-  java: 'java -javaagent:argus-agent.jar -jar service.jar',
+  java: java + jar,
   python: 'from argus_python import ArgusASGIMiddleware\napp.add_middleware(ArgusASGIMiddleware, service_name="orders-service")',
 }
 const sections = [
@@ -52,7 +56,7 @@ const measurements = [
   ['~45 µs', 'ASGI capture per request', 'The request path covers capture only. A background task exports the Telemetry Event separately.'],
   ['43,803/s', 'OpenAPI 3.1 schema merges', 'The schema benchmark measured 1,000 observations. This rate describes schema processing, not HTTP throughput.'],
   ['80,477', 'Requests in 10 minutes with zero drops', 'The 10-minute FastAPI run completed 80,477 workload requests with zero failures. The workload count excludes 126 warm-up and control requests.'],
-  ['100', 'Tests passed across Python (85) and Java (15)', 'The recorded test run includes 85 Python tests and 15 Java tests. This count refers to that run.'],
+  ['124', 'Python and Java tests passed', 'The verification run passed 108 Python tests and 16 Java tests across the core, Runtime Sensor and Spring Boot sample.'],
 ]
 
 function WorkflowLayers({ selected }: { selected: number | null }) {
@@ -83,7 +87,7 @@ function Actions() {
   </div>
 }
 
-export function LandingPage() {
+export function LandingPage({ guide = false }: { guide?: boolean }) {
   const [dark, setDark] = useState(() => document.documentElement.dataset.theme === 'dark')
   function toggleTheme() {
     const theme = dark ? 'light' : 'dark'
@@ -106,11 +110,34 @@ export function LandingPage() {
   const [workflow, setWorkflow] = useState<number | null>(null)
   const [metric, setMetric] = useState(0)
   const [open, setOpen] = useState(false)
-  const [tab, setTab] = useState<CodeTab>('java')
-  const language = tab === 'minimal' || tab === 'python' ? 'python' : 'java'
+  const [tab, selectTab] = useState<CodeTab>('java')
+  const [language, setLanguage] = useState<keyof typeof examples>('java')
+  function setTab(next: CodeTab) {
+    if (next === 'java' || next === 'python') setLanguage(next)
+    selectTab(next)
+  }
   const toggle = useRef<HTMLButtonElement>(null)
+  const header = useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (!open) return
+    function dismiss(event: Event) {
+      if (!header.current?.contains(event.target as Node)) setOpen(false)
+    }
+    const wide = matchMedia('(min-width: 1001px)')
+    const close = () => setOpen(false)
+    document.addEventListener('pointerdown', dismiss)
+    document.addEventListener('focusin', dismiss)
+    wide.addEventListener('change', close)
+    return () => {
+      document.removeEventListener('pointerdown', dismiss)
+      document.removeEventListener('focusin', dismiss)
+      wide.removeEventListener('change', close)
+    }
+  }, [open])
+
   return <div className="landing">
-    <header onKeyDown={event => {
+    <a className="skip" href="#main">Skip to content</a>
+    <header ref={header} onKeyDown={event => {
       if (open && event.key === 'Escape') {
         setOpen(false)
         toggle.current?.focus()
@@ -125,8 +152,8 @@ export function LandingPage() {
         <button className="menu" ref={toggle} aria-controls="links" aria-expanded={open} aria-label={open ? 'Close menu' : 'Open menu'} onClick={() => setOpen(!open)}>
           {open ? <X/> : <Menu/>}
         </button>
-        <nav id="links" className={open ? 'expanded' : ''} onClick={() => setOpen(false)}>
-          <SectionLinks/>
+        <nav aria-label="Main" id="links" className={open ? 'expanded' : ''} onClick={() => setOpen(false)}>
+          {guide ? <><a href="/">Overview</a><a href="#install">Install</a><a href="#run">Run</a><a href="#verify">Verify</a></> : <SectionLinks/>}
         </nav>
         <div className="header-tools">
           <a className="repo" href={github} target="_blank" rel="noreferrer"><Github size={18}/>GitHub</a>
@@ -137,7 +164,7 @@ export function LandingPage() {
         </div>
       </div>
     </header>
-    <main>
+    {guide ? <Quickstart/> : <main id="main" tabIndex={-1}>
       <div className="wrap hero">
         <div className="intro">
           <h1>See what your APIs actually ship.</h1>
@@ -151,11 +178,15 @@ export function LandingPage() {
             <button aria-label="Python example" aria-pressed={language === 'python'} onClick={() => setTab('python')}>Python</button>
           </div>
           <Terminal size={16} aria-hidden="true"/>
-          <code>{examples[language]}</code>
+          <code>{language === 'java'
+            ? <>{java}<span>{jar}</span></>
+            : examples.python}</code>
+          <a className="setup-link" href={`/quickstart?runtime=${language}`}>Setup guide</a>
           <CopyButton key={language} label={language === 'java' ? 'Copy Java command' : 'Copy Python snippet'} value={examples[language]}/>
         </div>
       </div>
       <InteractiveShowcase/>
+      <ConsolePreview/>
       <ApproachComparison/>
       <ArchitectureFlow tab={tab} setTab={setTab}/>
       <section id="workflows">
@@ -189,12 +220,12 @@ export function LandingPage() {
       </section>
       <FaqSection/>
       <div className="wrap close"><h2>Try Argus on your service.</h2><Actions/></div>
-    </main>
+    </main>}
     <footer><div className="wrap">
-      <strong>Argus</strong>
-      <a href="#platform">Platform</a><a href="#comparison">Comparison</a><a href="#workflows">CI and staging</a>
-      <a href="#architecture">Java and Python setup</a><a href="#benchmarks">Benchmarks</a>
-      <a href="https://github.com/HimanshuJha-2005/argus">GitHub</a><a href="https://github.com/HimanshuJha-2005/argus/blob/main/GLOSSARY.md">Glossary</a><a href="#faq">FAQ</a>
+      <strong>Argus</strong><a href="/quickstart">Quickstart</a>
+      <a href="/#platform">Platform</a><a href="/#comparison">Comparison</a><a href="/#workflows">CI and staging</a>
+      <a href="/#architecture">Java and Python setup</a><a href="/#benchmarks">Benchmarks</a>
+      <a href="https://github.com/HimanshuJha-2005/argus">GitHub</a><a href="https://github.com/HimanshuJha-2005/argus/blob/main/GLOSSARY.md">Glossary</a><a href="/#faq">FAQ</a>
     </div></footer>
   </div>
 }

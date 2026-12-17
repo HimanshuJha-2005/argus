@@ -42,11 +42,11 @@ app.add_middleware(
 )`,
   },
   ci: {
-    title: 'OpenAPI verification',
-    subtitle: 'Compare synthesized runtime OpenAPI 3.1 output before merging pull requests.',
-    filename: 'ci-check.sh',
-    code: `# Export synthesized OpenAPI 3.1 spec after integration tests finish
-curl -s http://127.0.0.1:4319/v1/openapi.json -o target/argus/openapi.json`,
+    title: 'Export the OpenAPI Contract',
+    subtitle: 'After integration tests, save the generated Contract for comparison in CI.',
+    filename: 'export-openapi.sh',
+    code: `mkdir -p target/argus &&
+curl -fsS http://127.0.0.1:4319/v1/openapi.json -o target/argus/openapi.json`,
   },
 }
 

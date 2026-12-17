@@ -56,7 +56,10 @@ export function ApproachComparison() {
       <button key={key} aria-pressed={selected === key} onClick={() => setSelected(key)}>{labels[key]}</button>)}</div>
     <p aria-live="polite">{DETAILS[selected].verdict}</p>
     <table>
-      <thead><tr><th>Observation</th>{keys.map(key => <th key={key} className={key === selected ? 'chosen' : ''}>{DETAILS[key].name}</th>)}</tr></thead>
+      <thead><tr><th>Observation</th>{keys.map(key => <th key={key} scope="col" className={key === selected ? 'chosen' : ''}>
+        <button aria-pressed={key === selected} onClick={() => setSelected(key)}>{DETAILS[key].name}</button>
+        <span>{DETAILS[key].name}</span>
+      </th>)}</tr></thead>
       <tbody>{rows.map(([field, label]) => <tr key={field}><th scope="row">{label}</th>
         {keys.map(key => <td key={key} className={key === selected ? 'chosen' : ''}>{DETAILS[key][field]}</td>)}
       </tr>)}</tbody>

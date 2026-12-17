@@ -2,6 +2,11 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Pause, Play } from 'lucide-react'
 
 const chapters = ['Contract', 'Response', 'Contract Drift']
+const captions = [
+  'The example Contract declares a 200 response.',
+  'The Endpoint also returns a 500 error.',
+  'Orange blocks show the undeclared 500 response.',
+]
 const seconds = 5
 const cycle = chapters.length * seconds
 const cells = Array.from({length: 121}, (_, n) => {
@@ -138,6 +143,10 @@ export function ContractMotion({ dark }: { dark: boolean }) {
     paint.current = () => {
       draw(time.current, camera.current.tilt)
       timeline.valueAsNumber = time.current
+      const elapsed = Math.floor(time.current)
+      const position = Math.floor(time.current / seconds)
+      const description = `${chapters[position]}, ${elapsed} second${elapsed === 1 ? '' : 's'} of ${cycle}`
+      if (timeline.ariaValueText !== description) timeline.ariaValueText = description
       timeline.style.setProperty('--progress', (time.current / cycle * 100) + '%')
     }
     let frame = 0
@@ -196,7 +205,14 @@ export function ContractMotion({ dark }: { dark: boolean }) {
       onPointerLeave={() => { camera.current.target = 0 }}
       aria-label="Layers of blocks represent the Contract and response. Orange blocks lift away to show an unexpected response shape."/>
     <input ref={slider} className="timeline" type="range" min="0" max={cycle - .01} step=".01"
-      aria-label="Animation position" aria-valuetext={chapters[chapter]}
+      aria-label="Animation position" aria-describedby="chapter-caption"
+      onKeyDown={event => {
+        const direction = ['ArrowRight', 'ArrowUp'].includes(event.key) ? 1 :
+          ['ArrowLeft', 'ArrowDown'].includes(event.key) ? -1 : 0
+        if (!direction) return
+        event.preventDefault()
+        seek(Math.max(0, Math.min(cycle - .01, time.current + direction)))
+      }}
       onChange={event => seek(event.currentTarget.valueAsNumber)}/>
     <div className="transport">
       <button aria-label={playing ? 'Pause animation' : 'Play animation'} onClick={() => setPlaying(!playing)}>
@@ -205,5 +221,6 @@ export function ContractMotion({ dark }: { dark: boolean }) {
       {chapters.map((label,i) => <button key={label} aria-label={'Show ' + label} aria-pressed={chapter === i}
         onClick={() => seek(i * seconds + 2)}>{label}</button>)}
     </div>
+    <p id="chapter-caption">{captions[chapter]}</p>
   </div>
 }
