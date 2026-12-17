@@ -8,82 +8,41 @@ Secret/PII leaks, Shadow Endpoints, or Contract Drift are detected.
 from __future__ import annotations
 
 import argparse
-import json
 import sys
-import urllib.request
 from pathlib import Path
-from typing import Any
 
+_ARGUS_PYTHON_DIR = Path(__file__).resolve().parents[1] / "argus-python"
+if str(_ARGUS_PYTHON_DIR) not in sys.path:
+    sys.path.insert(0, str(_ARGUS_PYTHON_DIR))
 
-def evaluate_gate(
-    *,
-    topology: dict[str, Any],
-    alerts: list[dict[str, Any]],
-    fail_on_shadow: bool = True,
-    fail_on_drift: bool = True,
-) -> int:
-    """Returns 0 if clean, 1 if any security or contract violation is present."""
-    kpis = topology.get("kpis") or {}
-    shadow_count = int(kpis.get("shadow_endpoints") or 0)
-    endpoints = topology.get("endpoints") or []
-    drift_count = sum(1 for ep in endpoints if ep.get("has_drift"))
-
-    failures: list[str] = []
-    if alerts:
-        failures.append(f"{len(alerts)} secret/PII leak alert(s) detected")
-    if fail_on_shadow and shadow_count > 0:
-        failures.append(f"{shadow_count} undocumented shadow endpoint(s) detected")
-    if fail_on_drift and drift_count > 0:
-        failures.append(f"{drift_count} endpoint(s) with OpenAPI contract drift")
-        for ep in endpoints:
-            if ep.get("has_drift"):
-                reasons = ep.get("drift_reasons") or []
-                detail = "; ".join(str(r) for r in reasons[:5]) if reasons else "schema/status drift"
-                failures.append(f"  {ep.get('endpoint', '<unknown>')}: {detail}")
-
-    if failures:
-        print("[ARGUS CI GATE] FAILED:")
-        for reason in failures:
-            print(f"  - {reason}")
-        return 1
-
-    print(
-        f"[ARGUS CI GATE] PASSED: {len(endpoints)} endpoint(s) verified, "
-        "0 leaks, 0 shadow endpoints, 0 contract drift."
-    )
-    return 0
-
-
-def _http_json(url: str, *, method: str = "GET", body: dict[str, Any] | None = None) -> dict[str, Any]:
-    data = json.dumps(body).encode("utf-8") if body is not None else None
-    headers = {"Content-Type": "application/json"} if data is not None else {}
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=5) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+from argus_python.gate import evaluate_gate, filter_alerts, http_json, run_gate  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Argus CI/CD Contract & Secret Leak Gate")
     parser.add_argument("--collector-url", default="http://127.0.0.1:4319", help="Local Collector base URL")
     parser.add_argument("--contract", type=Path, default=None, help="Path to committed openapi.json")
+    parser.add_argument("--service", default=None, help="Filter topology and alerts by service name")
+    parser.add_argument("--min-severity", choices=["LOW", "MEDIUM", "HIGH", "CRITICAL"], default=None)
+    parser.add_argument("--policy", type=Path, default=None, help="Path to JSON suppression policy file")
+    parser.add_argument("--reset", action="store_true", help="Reset Collector state before running gate")
     parser.add_argument("--allow-shadow", action="store_true", help="Do not fail on shadow endpoints")
     parser.add_argument("--allow-drift", action="store_true", help="Do not fail on contract drift")
     args = parser.parse_args(argv)
 
-    base = args.collector_url.rstrip("/")
-    if args.contract is not None:
-        contract_data = json.loads(args.contract.read_text(encoding="utf-8"))
-        _http_json(f"{base}/v1/contract", method="POST", body=contract_data)
-
-    topology = _http_json(f"{base}/v1/topology")
-    alerts = _http_json(f"{base}/v1/alerts").get("alerts") or []
-
-    return evaluate_gate(
-        topology=topology,
-        alerts=alerts,
-        fail_on_shadow=not args.allow_shadow,
-        fail_on_drift=not args.allow_drift,
+    return run_gate(
+        collector_url=args.collector_url,
+        contract=args.contract,
+        allow_shadow=args.allow_shadow,
+        allow_drift=args.allow_drift,
+        service=args.service,
+        reset=args.reset,
+        min_severity=args.min_severity,
+        policy_path=args.policy,
     )
+
+
+__all__ = ["evaluate_gate", "filter_alerts", "http_json", "main", "run_gate"]
 
 
 if __name__ == "__main__":
