@@ -97,6 +97,34 @@ public final class LoopbackCollectorExporter {
         }
     }
 
+    /**
+     * Stops the background worker and synchronously drains remaining buffered telemetry
+     * so short-lived CI test JVMs do not lose trailing events on exit.
+     */
+    public void stopAndFlush() {
+        Thread worker;
+        synchronized (this) {
+            running = false;
+            worker = workerThread;
+            if (worker != null) {
+                worker.interrupt();
+            }
+        }
+        if (worker != null && worker != Thread.currentThread()) {
+            try {
+                worker.join(500L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        List<CapturedTransaction> batch = new ArrayList<>(MAX_BATCH_SIZE);
+        for (int pass = 0; pass < 200 && ringBuffer.size() > 0 && !isInBypassMode(); pass++) {
+            if (!flushOnce(batch)) {
+                break;
+            }
+        }
+    }
+
     private void runLoop() {
         List<CapturedTransaction> batch = new ArrayList<>(MAX_BATCH_SIZE);
         while (running) {
