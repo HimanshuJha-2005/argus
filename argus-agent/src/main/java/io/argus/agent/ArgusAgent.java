@@ -37,7 +37,9 @@ public final class ArgusAgent {
                     LoopbackCollectorExporter.DEFAULT_COLLECTOR_URL
             );
             String serviceName = System.getProperty("argus.service.name", "argus-java-service");
-            new LoopbackCollectorExporter(ringBuffer, collectorUrl, serviceName).start();
+            LoopbackCollectorExporter exporter = new LoopbackCollectorExporter(ringBuffer, collectorUrl, serviceName);
+            exporter.start();
+            Runtime.getRuntime().addShutdownHook(new Thread(exporter::stopAndFlush, "argus-shutdown-flush"));
         }
 
         // 3. Attach ByteBuddy transformation
