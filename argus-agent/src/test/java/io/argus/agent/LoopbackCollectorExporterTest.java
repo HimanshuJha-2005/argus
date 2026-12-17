@@ -110,4 +110,37 @@ class LoopbackCollectorExporterTest {
             server.stop(0);
         }
     }
+
+    @Test
+    void shouldDrainMultiBatchRingBufferOnStopAndFlush() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        AtomicInteger batchCount = new AtomicInteger(0);
+        server.createContext("/v1/telemetry", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            batchCount.incrementAndGet();
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        server.start();
+
+        try {
+            int port = server.getAddress().getPort();
+            TelemetryRingBuffer<CapturedTransaction> buffer = TelemetryRingBuffer.create(512);
+            for (int i = 0; i < 250; i++) {
+                buffer.offer(new CapturedTransaction("GET", "/items/" + i, "/items/" + i, 200, 100L));
+            }
+            LoopbackCollectorExporter exporter = new LoopbackCollectorExporter(
+                    buffer,
+                    "http://127.0.0.1:" + port + "/v1/telemetry",
+                    "argus-sample-java"
+            );
+
+            exporter.stopAndFlush();
+
+            assertThat(buffer.size()).isZero();
+            assertThat(batchCount.get()).isEqualTo(3);
+        } finally {
+            server.stop(0);
+        }
+    }
 }
