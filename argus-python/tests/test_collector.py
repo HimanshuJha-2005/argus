@@ -388,3 +388,85 @@ def test_collector_separates_cold_start_spike_from_steady_state_p99():
     assert kpis["p50_ms"] == 2.0
     assert kpis["steady_p99_ms"] == 2.0
     assert kpis["p99_ms"] == 4800.0
+
+
+def test_collector_scopes_topology_and_alerts_by_service():
+    state = CollectorState()
+    app = create_collector_app(state)
+    client = TestClient(app)
+
+    ev_java = TelemetryEvent.create(
+        http_method="GET",
+        route_template="/api/owners",
+        path="/api/owners",
+        response_status=200,
+        duration_nanos=1_000_000,
+        response_payload=b'{"email":"owner@petclinic.org"}',
+    )
+    ev_py = TelemetryEvent.create(
+        http_method="GET",
+        route_template="/api/articles",
+        path="/api/articles",
+        response_status=200,
+        duration_nanos=2_000_000,
+        response_payload=b'{"email":"alice@conduit.dev"}',
+    )
+    client.post("/v1/telemetry", json={"service": "petclinic", "runtime": "java", "events": [ev_java.to_wire_dict()]})
+    client.post("/v1/telemetry", json={"service": "conduit", "runtime": "python", "events": [ev_py.to_wire_dict()]})
+
+    py_topo = client.get("/v1/topology", params={"service": "conduit"}).json()
+    assert py_topo["kpis"]["active_endpoints"] == 1
+    assert py_topo["kpis"]["active_leaks"] == 1
+    assert [e["route_template"] for e in py_topo["endpoints"]] == ["/api/articles"]
+
+    py_alerts = client.get("/v1/alerts", params={"service": "conduit"}).json()["alerts"]
+    assert len(py_alerts) == 1
+    assert py_alerts[0]["service"] == "conduit"
+
+
+def test_collector_detects_request_body_schema_drift():
+    state = CollectorState()
+    app = create_collector_app(state)
+    client = TestClient(app)
+
+    client.post(
+        "/v1/contract",
+        json={
+            "openapi": "3.1.0",
+            "paths": {
+                "/api/items": {
+                    "post": {
+                        "requestBody": {
+                            "content": {
+                                "application/json": {
+                                    "schema": {
+                                        "type": "object",
+                                        "required": ["name"],
+                                        "properties": {"name": {"type": "string"}},
+                                    }
+                                }
+                            }
+                        },
+                        "responses": {"201": {"description": "Created"}},
+                    }
+                }
+            },
+        },
+    )
+
+    ev = TelemetryEvent.create(
+        http_method="POST",
+        route_template="/api/items",
+        path="/api/items",
+        response_status=201,
+        duration_nanos=1_000_000,
+        request_headers={"content-type": "application/json"},
+        request_payload=b'{"unexpectedField": 42}',
+    )
+    client.post("/v1/telemetry", json={"service": "catalog", "runtime": "python", "events": [ev.to_wire_dict()]})
+
+    ep = client.get("/v1/topology").json()["endpoints"][0]
+    assert ep["has_drift"] is True
+    reasons = " | ".join(ep.get("drift_reasons") or [])
+    assert "requestBody" in reasons
+    assert "unexpectedField" in reasons
