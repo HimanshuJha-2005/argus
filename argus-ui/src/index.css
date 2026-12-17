@@ -123,7 +123,7 @@ code, pre, .font-mono { font-family: var(--mono) }
   column-gap: 4%;
   padding-block: clamp(32px,3.5vw,64px) 48px;
 }
-.landing h1 { max-width: 13ch; font-size: clamp(52px,5.65vw,88px); letter-spacing: -.057em; line-height: 1.01; font-weight: 550 }
+.landing h1 { max-width: 13ch; font-size: clamp(52px,5.65vw,88px); letter-spacing: -.04em; line-height: 1.01; font-weight: 550 }
 .hero p { margin-top: 24px; font-size: clamp(18px,1.5vw,22px); line-height: 1.45 }
 .intro p { max-width: 36ch }
 .film { min-width: 0 }
@@ -148,11 +148,16 @@ code, pre, .font-mono { font-family: var(--mono) }
 .transport button:first-child { display: grid; place-items: center; width: 44px; border: 1px solid var(--edge); border-radius: 50% }
 .transport button:first-child:hover { background: var(--tint) }
 .transport button[aria-pressed=true] { color: var(--ink); text-decoration: underline; text-underline-offset: 6px; text-decoration-color: var(--accent); text-decoration-thickness: 2px }
-.hero .command { grid-column: 1/-1; margin-top: 40px; text-align: left; gap: 24px; padding-block: 12px; min-height: 80px }
-.hero code { font-size: 14px; white-space: pre-wrap }
+.film #chapter-caption { font-size: 14px; line-height: 1.5; text-align: center; margin: 8px auto 0; min-height: 1.5em }
+.setup-link { font-size: 14px; color: var(--accent); text-underline-offset: 4px; text-decoration: underline; white-space: nowrap; display: inline-flex; align-items: center; min-height: 44px }
+.hero .command { grid-column: 1/-1; margin-top: 20px; text-align: left; gap: 24px; padding-block: 12px; min-height: 80px }
+.hero code { font-size: 14px; white-space: pre-wrap; min-width: 0; overflow-wrap: anywhere }
+.hero code span { display: inline-block }
+.landing :is(code,pre) { tab-size: 2; overflow-wrap: anywhere; hyphens: none }
+.landing :is(.command,.panes > div,.snippet,.steps,.guide-command) { min-width: 0 }
 .hero .command > svg { color: var(--accent) }
 .languages { display: flex; gap: 16px; padding-right: 20px; border-right: 1px solid var(--edge) }
-.languages button { font-size: 15px; font-weight: 500; color: var(--muted); min-height: 44px }
+.languages button { min-width: 44px; font-size: 15px; font-weight: 500; color: var(--muted); min-height: 44px }
 .languages button[aria-pressed=true] { color: var(--accent); text-decoration: underline; text-underline-offset: 6px }
 @media (max-width: 760px) {
   .hero { grid-template-columns: minmax(0,1fr); padding-block: 48px; row-gap: 20px }
@@ -161,12 +166,13 @@ code, pre, .font-mono { font-family: var(--mono) }
   .transport button { font-size: 13px }
   .transport button:first-child { width: 44px }
   .transport { gap: clamp(8px,3vw,16px) }
-  .hero .command { margin-top: 8px }
   .landing h1 { font-size: clamp(40px,10vw,68px) }
-  .hero .command { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px }
+  .hero .command { margin-top: 8px; display: grid; grid-template-columns: minmax(0,1fr) auto auto; gap: 8px }
   .hero .command > svg { display: none }
   .languages { border: 0 }
-  .hero code { grid-row: 2; grid-column: 1/-1; font-size: 12px }
+  .hero code { user-select: all; grid-row: 2; grid-column: 1/-1; font-size: 13px }
+  .hero code span { white-space: normal }
+  .film #chapter-caption { min-height: 3em }
 }
 .landing h2 { font-size: clamp(34px,3.7vw,54px); letter-spacing: -.04em; font-weight: 500 }
 .landing h3 { font-size: 21px; letter-spacing: -.023em; line-height: 1.25 }
@@ -179,7 +185,11 @@ code, pre, .font-mono { font-family: var(--mono) }
 .landing button:disabled { background: var(--edge); color: var(--muted); cursor: not-allowed }
 .landing svg { flex-shrink: 0 }
 header, footer, main > section { border-block-start: 1px solid var(--edge) }
-html { scroll-padding-top: 80px }
+html { scroll-padding-top: 88px; scrollbar-color: var(--muted) var(--paper) }
+::selection { color: var(--on-accent); background: var(--accent) }
+.skip { position: fixed; left: 16px; top: 16px; z-index: 3; padding: 12px 16px; background: var(--paper); transform: translateY(-160%) }
+.skip:focus { transform: none }
+#main:focus { outline: none }
 header { border: 0; border-bottom: 1px solid var(--rule); position: sticky; top: 0; z-index: 2; background: var(--paper) }
 nav a { position: relative }
 nav a[aria-current] { color: var(--accent) }
@@ -195,7 +205,7 @@ nav a::after {
 nav a:is([aria-current], :focus-visible, :hover)::after { transform: scaleX(1) }
 .bar, nav, .brand, .repo, .actions, .actions a, .command, .close, footer .wrap, .copy { display: flex; align-items: center }
 .bar { height: 76px; justify-content: space-between }
-.brand, footer strong { font-size: 30px; font-weight: 600; letter-spacing: -.065em; gap: 12px }
+.brand, footer strong { font-size: 30px; font-weight: 600; letter-spacing: -.04em; gap: 12px }
 .brand svg { color: var(--accent) }
 nav, footer .wrap { gap: clamp(20px,2.6vw,40px); font-size: 15px; font-weight: 500 }
 .repo, .actions a { gap: 8px; font-weight: 600 }
@@ -208,8 +218,10 @@ nav, footer .wrap { gap: clamp(20px,2.6vw,40px); font-size: 15px; font-weight: 5
 .landing .primary:hover { background: var(--hover); color: var(--on-accent) }
 .command { gap: 12px; font-size: 14px; justify-content: space-between; border-block: 1px solid var(--edge); padding: 8px 0 }
 .command code { overflow-wrap: anywhere; margin-right: auto }
-.copy { justify-content: center; min-width: 36px; min-height: 36px; position: relative }
-.copy span:not(:empty) { position: absolute; bottom: 100%; right: 0; white-space: nowrap; background: var(--focus); color: var(--paper); padding: 4px 12px; font-size: 14px }
+.copy { justify-content: center; min-width: 44px; min-height: 44px; position: relative; border-radius: 6px }
+.copy:hover, .copy:focus-visible { background: var(--tint) }
+.dark .copy:is(:hover,:focus-visible) { background: var(--line) }
+.copy span:not(:empty) { position: absolute; bottom: 100%; right: 0; width: max-content; max-width: min(30ch, 78vw); text-align: left; line-height: 1.4; background: var(--focus); color: var(--paper); padding: 8px 12px; border-radius: 4px; font-size: 14px }
 .dark .copy span { color: var(--on-beam) }
 .workbench { border-radius: 6px }
 .switches, .choices { display: flex; border-bottom: 1px solid var(--edge) }
@@ -232,6 +244,14 @@ main > section { padding-block: clamp(64px,6vw,96px) }
 .panes b { color: var(--ok); font-weight: 500 }
 .panes em { color: var(--warning); font-style: normal }
 .choices button { text-align: left }
+#comparison thead button { display: none }
+@media (min-width: 761px) {
+  #comparison .choices, #comparison thead span { display: none }
+  #comparison thead th:not(:first-child) { padding: 0 }
+  #comparison thead button { display: block; text-align: left; width: 100%; padding: 20px 16px; border-bottom: 2px solid transparent }
+  #comparison thead button[aria-pressed=true] { border-color: var(--accent) }
+  #comparison thead button:hover { background: var(--tint) }
+}
 .choices + p { margin-block: 24px }
 .landing table { width: 100%; text-align: left; table-layout: fixed; overflow-wrap: anywhere }
 .landing :is(th,td) { padding: 20px 16px; border-top: 1px solid var(--rule); vertical-align: top }
@@ -257,7 +277,7 @@ main > section { padding-block: clamp(64px,6vw,96px) }
 .stats button { width: 100%; height: 100%; text-align: left; display: flex; flex-direction: column; color: var(--dim); position: relative }
 .stats button::after { content: ''; position: absolute; inset: auto 0 -36px; height: 2px; background: var(--beam); transform: scaleX(0); transform-origin: left }
 .stats button[aria-pressed=true]::after { transform: scaleX(1) }
-.stats strong { display: block; color: var(--light); font-size: clamp(32px,3.6vw,56px); font-weight: 600; letter-spacing: -.045em; font-variant-numeric: tabular-nums }
+.stats strong { display: block; color: var(--light); font-size: clamp(32px,3.6vw,56px); font-weight: 600; letter-spacing: -.04em; font-variant-numeric: tabular-nums }
 .landing .metric-detail { color: var(--light); min-height: 3.2em; margin-bottom: 16px }
 #workflows h3 button { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; text-align: left; min-height: 44px }
 #workflows h3 button[aria-expanded=true] { color: var(--accent) }
@@ -278,7 +298,7 @@ footer strong { margin-right: auto }
   .stats { grid-template-columns: repeat(2,minmax(0,1fr)) }
   .split { grid-template-columns: minmax(0,1fr); gap: 36px }
   .bar { height: 70px }
-  .menu { display: block; order: 3; margin-left: 20px; padding: 8px }
+  .menu { display: block; order: 3; margin-left: 20px; padding: 10px }
   .header-tools { margin-left: auto; gap: 12px }
   nav { display: none; position: absolute; top: 100%; left: 0; right: 0; background: var(--paper); border-block: 1px solid var(--rule); padding: 12px 5.5% }
   nav.expanded { display: grid; gap: 0 }
@@ -409,4 +429,36 @@ footer strong { margin-right: auto }
     .stats > div:nth-child(3) { animation-range: cover 8% cover 30% }
     .stats > div:nth-child(4) { animation-range: cover 12% cover 34% }
   }
+}
+
+#console .languages, .quickstart .languages { padding: 0; border: 0; margin-top: 24px; gap: 24px }
+#console figure a { display: block; color: var(--accent) }
+#console img { width: 100%; height: auto; border-radius: 8px }
+#console figure span { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; font-size: 14px }
+#console figcaption { font-size: 14px; color: var(--muted) }
+#console figure a:hover span { text-decoration: underline; text-underline-offset: 4px }
+#console .split { align-items: start }
+.quickstart { display: grid; grid-template-columns: minmax(0,4fr) minmax(0,7fr); gap: 6%; padding-block: 72px }
+.guide-intro { align-self: start; position: sticky; top: 112px }
+.guide-intro .text-link { margin: 0 0 28px }
+.quickstart h1 { font-size: clamp(44px,4.6vw,72px); margin-bottom: 24px }
+.quickstart h2 { font-size: clamp(26px,2.4vw,36px); letter-spacing: -.03em }
+.quickstart a { color: var(--accent); text-decoration: underline; text-underline-offset: 4px }
+.quickstart a:hover { text-decoration-thickness: 2px }
+.quickstart p { margin-block: 16px }
+.quickstart p code { color: var(--ink); font-size: .9em }
+.steps section + section { margin-top: 40px; border-top: 1px solid var(--rule); padding-top: 40px }
+.guide-command { display: grid; grid-template-columns: minmax(0,1fr) 44px; gap: 12px; align-items: start; margin-block: 12px; border-radius: 6px; padding: 8px 8px 8px 20px }
+.guide-command pre { margin: 0; padding-block: 10px; user-select: all }
+@media (max-width: 1000px) {
+  .quickstart { display: block; max-width: 720px; padding-block: 40px }
+  .guide-intro { position: static; margin-bottom: 40px }
+  .quickstart h1 { max-width: none }
+  #console .split { gap: 20px }
+}
+@media (max-width: 760px) {
+  .landing pre, .command code, .hero code { font-size: 13px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere }
+  .guide-command { gap: 4px; padding-left: 12px }
+  .panes > div { padding: 20px 16px }
+  .guide-command pre { padding-block: 12px }
 }
