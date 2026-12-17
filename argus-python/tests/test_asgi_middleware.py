@@ -1,7 +1,7 @@
 import asyncio
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from argus_python.buffer import TelemetryBuffer
@@ -370,3 +370,40 @@ async def test_lifespan_starts_and_stops_exporter_and_tracks_stats():
 
     stats = middleware.get_stats()
     assert stats.requests_observed == 0
+
+
+@pytest.mark.asyncio
+async def test_extracts_nested_api_router_prefixed_route_templates():
+    buf = TelemetryBuffer(capacity=64)
+    leaf = APIRouter()
+
+    @leaf.post("")
+    async def create_user():
+        return {"ok": True}
+
+    @leaf.post("/login")
+    async def login():
+        return {"ok": True}
+
+    @leaf.get("/{slug}")
+    async def get_item(slug: str):
+        return {"slug": slug}
+
+    api = APIRouter()
+    api.include_router(leaf, prefix="/users")
+
+    app = FastAPI()
+    app.include_router(api, prefix="/api")
+    wrapped = ArgusASGIMiddleware(app, buffer=buf, enable_exporter=False)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=wrapped), base_url="http://test") as client:
+        await client.post("/api/users")
+        await client.post("/api/users/login")
+        await client.get("/api/users/alice-123")
+
+    events = buf.drain_to(10)
+    assert [e.route_template for e in events] == [
+        "/api/users",
+        "/api/users/login",
+        "/api/users/{slug}",
+    ]
