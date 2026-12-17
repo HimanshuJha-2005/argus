@@ -119,3 +119,43 @@ def test_ci_gate_reports_field_level_drift_reasons(capsys):
     assert code == 1
     out = capsys.readouterr().out
     assert "debugToken" in out
+
+
+def test_ci_gate_applies_min_severity_and_ignore_policy():
+    gate = _load_gate_module()
+    alerts = [
+        {
+            "endpoint": "GET /api/owners",
+            "category": "PII_LEAK",
+            "severity": "MEDIUM",
+            "description": "Email Address (response)",
+        },
+        {
+            "endpoint": "POST /api/users/login",
+            "category": "SECRET_LEAK",
+            "severity": "HIGH",
+            "description": "JSON Web Token (JWT) (response)",
+        },
+    ]
+    topo = {"kpis": {"shadow_endpoints": 0}, "endpoints": []}
+
+    # Without policy, both fail
+    assert gate.evaluate_gate(topology=topo, alerts=alerts) == 1
+
+    # With min_severity="HIGH" + ignore rule for JWT on /login, gate passes cleanly
+    policy = {
+        "min_severity": "HIGH",
+        "ignore_alerts": [{"endpoint": "POST /api/users/login", "description_contains": "JSON Web Token"}],
+    }
+    assert gate.evaluate_gate(topology=topo, alerts=alerts, policy=policy) == 0
+
+    # Unsuppressed HIGH/CRITICAL alert on another endpoint still fails
+    leak_alerts = alerts + [
+        {
+            "endpoint": "GET /api/debug/env",
+            "category": "SECRET_LEAK",
+            "severity": "CRITICAL",
+            "description": "Stripe API Key (response)",
+        }
+    ]
+    assert gate.evaluate_gate(topology=topo, alerts=leak_alerts, policy=policy) == 1
