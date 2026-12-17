@@ -24,6 +24,9 @@ dev = [
     "pytest-asyncio>=0.23.0",
 ]
 
+[project.scripts]
+argus = "argus_python.cli:main"
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["argus_python*"]
