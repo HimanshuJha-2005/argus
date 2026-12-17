@@ -433,6 +433,22 @@ class CollectorState:
         observed_statuses = {str(s) for s in ep.status_codes}
 
         reasons: list[str] = []
+        req_body_spec = op_spec.get("requestBody")
+        if isinstance(req_body_spec, dict) and ep.request_accumulators:
+            resolved_rb = self._resolve_schema(self.committed_contract, req_body_spec)
+            req_content = resolved_rb.get("content")
+            if isinstance(req_content, dict) and req_content:
+                for media_type, acc in sorted(ep.request_accumulators.items()):
+                    media_entry = self._media_spec_matches(req_content, media_type)
+                    if media_entry is None:
+                        reasons.append(f"requestBody: undeclared media type '{media_type}'")
+                        continue
+                    if acc.schema and isinstance(media_entry.get("schema"), dict):
+                        for detail in self._find_schema_drift(
+                            self.committed_contract, media_entry["schema"], acc.schema
+                        ):
+                            reasons.append(f"requestBody: {detail}")
+
         if declared_statuses and "default" not in declared_statuses:
             undeclared = sorted(observed_statuses - declared_statuses)
             if undeclared:
@@ -491,7 +507,13 @@ class CollectorState:
         idx = min(len(sorted_vals) - 1, max(0, math.ceil(quantile * len(sorted_vals)) - 1))
         return sorted_vals[idx]
 
-    def build_topology(self) -> dict[str, Any]:
+    def list_alerts(self, service: str | None = None) -> list[dict[str, Any]]:
+        with self._lock:
+            if not service:
+                return list(self.alerts)
+            return [a for a in self.alerts if a.get("service") == service]
+
+    def build_topology(self, service: str | None = None) -> dict[str, Any]:
         with self._lock:
             services: dict[str, int] = {}
             callers: set[str] = set()
@@ -500,6 +522,8 @@ class CollectorState:
             warm_durations: list[int] = []
 
             for key, ep in self.endpoints.items():
+                if service and ep.service != service:
+                    continue
                 services[ep.service] = services.get(ep.service, 0) + ep.request_count
                 callers.update(ep.tool_callers)
                 sorted_d = sorted(ep.durations_ns) or [0]
@@ -545,7 +569,7 @@ class CollectorState:
                 "kpis": {
                     "active_endpoints": len(endpoints_out),
                     "shadow_endpoints": sum(1 for e in endpoints_out if e["is_shadow"]),
-                    "active_leaks": len(self.alerts),
+                    "active_leaks": len(self.list_alerts(service=service)),
                     "incomplete_inspections_total": sum(
                         e["incomplete_inspection_count"] for e in endpoints_out
                     ),
@@ -657,13 +681,12 @@ def create_collector_app(
         return {"ingested": count}
 
     @app.get("/v1/topology")
-    def topology() -> dict[str, Any]:
-        return store.build_topology()
+    def topology(service: str | None = None) -> dict[str, Any]:
+        return store.build_topology(service=service)
 
     @app.get("/v1/alerts")
-    def alerts() -> dict[str, Any]:
-        with store._lock:
-            return {"alerts": list(store.alerts)}
+    def alerts(service: str | None = None) -> dict[str, Any]:
+        return {"alerts": store.list_alerts(service=service)}
 
     @app.get("/v1/openapi.json")
     def openapi_spec(service: str | None = None) -> dict[str, Any]:
