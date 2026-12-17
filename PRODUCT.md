@@ -20,7 +20,7 @@ Unlike static annotation generators (`springdoc-openapi`, Swagger) that miss unt
 
 ## Operating Context
 
-- Dual entry surfaces: `argus.dev` landing site (`/`) explaining the runtime mechanism and onboarding path, paired directly with the live Runtime Console (`/app`) polling `127.0.0.1:4319`.
+- The landing page (`/`) explains the runtime and shows screenshots from a local sample run. The quickstart (`/quickstart`) walks through Python or Java setup. The current site has no live Runtime Console route.
 - Run locally during integration tests and staging via `-javaagent` (JVM) or ASGI middleware (Python FastAPI).
 
 ## Capabilities and Constraints
@@ -37,7 +37,7 @@ Verified local metrics (`argus-python/docs/PYTHON_BENCHMARKS.md`):
 - Raw in-process ASGI request-path capture overhead: `~45 µs`.
 - OpenAPI 3.1 incremental schema merge throughput: `43,803 ops/sec`.
 - Sustained multi-process workload: `80,477` requests over 10m with `0` buffer drops and `0` request failures.
-- Working Java 21 ByteBuddy agent (`13/13` tests passing) + Python 3.12 ASGI sensor (`85/85` tests passing).
+- Verification on 2026-12-18 passed all 124 backend tests, including 16 Java tests on JDK 22 and 108 Python tests on Python 3.13.1.
 - No external production customer logos, paid contracts, or third-party testimonials exist yet; none may be fabricated.
 
 ## Product Principles

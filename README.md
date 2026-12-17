@@ -156,10 +156,10 @@ python scripts/argus_ci_gate.py --contract path/to/openapi.json
 git clone https://github.com/HimanshuJha-2005/argus.git
 cd argus
 
-# Java engine, ByteBuddy agent & Spring Boot tests (15 tests)
+# Java engine, Byte Buddy Runtime Sensor & Spring Boot sample (16 tests)
 mvn test package
 
-# Python ASGI sensor, scanners, Collector & CI gate (99 tests)
+# Python ASGI Runtime Sensor, scanners, Collector & CI gate (108 tests)
 .\argus-python\.venv\Scripts\python.exe -m pytest argus-python/tests
 
 # Frontend TypeScript check & Vite build
@@ -188,7 +188,7 @@ Every number below is measured locally via reproducible scripts—never estimate
 - [`argus-agent/`](./argus-agent) — Shaded ByteBuddy `-javaagent` & `LaunchedClassLoader` bridge
 - [`argus-sample/`](./argus-sample) — Spring Boot verification fat-JAR & integration tests
 - [`argus-python/`](./argus-python) — ASGI sensor, secret/PII scanners, OpenAPI synthesizer & `:4319` Collector
-- [`argus-ui/`](./argus-ui) — React + TypeScript landing page & Runtime Console (`/app`)
+- [`argus-ui/`](./argus-ui) — React landing page, sample Runtime Console screenshots and local setup guide (`/quickstart`)
 - [`scripts/`](./scripts) — CI gate (`argus_ci_gate.py`), benchmark runner, demo launcher
 - [`docs/`](./docs) — ADRs, wire specs, benchmarks, third-party experiment findings
 
