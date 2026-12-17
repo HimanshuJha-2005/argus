@@ -64,6 +64,8 @@ All performance claims in this repository come from reproducible local runs—no
   - With `-javaagent:argus-agent.jar`: `19.632ms` p50 / `39.557ms` p99 (`45.2` RPS), `+0.199ms` p50 delta / `+0.994ms` p99 delta, `0` dropped events. See [docs/JAVA_BENCHMARKS.md](./docs/JAVA_BENCHMARKS.md).
 - **Python FastAPI + Uvicorn Multi-Process Suite:**
   - `100.0%` Collector delivery (`2,711 / 2,711` events, `0` dropped) in standard/minimal modes and `0` HTTP errors under intentional buffer saturation (`600` concurrent requests on a `128`-slot buffer). See [argus-python/docs/PYTHON_BENCHMARKS.md](./argus-python/docs/PYTHON_BENCHMARKS.md).
+- **Third-Party Runtime vs. Static Experiments:**
+  - Verified against unmodified [`spring-petclinic-rest`](https://github.com/spring-petclinic/spring-petclinic-rest) (`v4.0.2`) and [`fastapi-realworld-backend`](https://github.com/borys25ol/fastapi-realworld-backend), catching undeclared `@ControllerAdvice` / `@app.exception_handler` error media types and custom `422`/`400`/`403`/`404` responses missed by static OpenAPI generation. See [docs/RUNTIME_VS_STATIC_EXPERIMENTS.md](./docs/RUNTIME_VS_STATIC_EXPERIMENTS.md).
 
 ---
 
@@ -78,7 +80,7 @@ cd argus
 # Java engine + ByteBuddy agent + Spring Boot integration tests (15 tests)
 mvn test package
 
-# Python ASGI sensor + Collector + CI gate tests (94 tests)
+# Python ASGI sensor + Collector + CI gate tests (99 tests)
 .\argus-python\.venv\Scripts\python.exe -m pytest argus-python/tests
 
 # Frontend TypeScript check & Vite bundle
@@ -144,9 +146,10 @@ argus/
 │   ├── run_java_benchmark.py  # Reproducible Spring Boot baseline vs -javaagent benchmark
 │   └── start-demo.ps1         # Local Windows PowerShell demo launcher
 └── docs/
-    ├── JAVA_BENCHMARKS.md     # Measured Spring Boot fat-JAR latency & ingestion results
-    ├── adr/                   # Architecture Decision Records
-    └── spec/                  # Java & Python TelemetryEvent wire specifications
+    ├── JAVA_BENCHMARKS.md                # Measured Spring Boot fat-JAR latency & ingestion results
+    ├── RUNTIME_VS_STATIC_EXPERIMENTS.md  # Third-party Java & FastAPI contract drift findings
+    ├── adr/                              # Architecture Decision Records
+    └── spec/                             # Java & Python TelemetryEvent wire specifications
 ```
 
 ---
