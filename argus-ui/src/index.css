@@ -432,11 +432,11 @@ footer strong { margin-right: auto }
 }
 
 #console .languages, .quickstart .languages { padding: 0; border: 0; margin-top: 24px; gap: 24px }
-#console figure a { display: block; color: var(--accent) }
-#console img { width: 100%; height: auto; border-radius: 8px }
-#console figure span { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; font-size: 14px }
-#console figcaption { font-size: 14px; color: var(--muted) }
-#console figure a:hover span { text-decoration: underline; text-underline-offset: 4px }
+#console .cli-panel { padding: 20px; overflow-x: auto }
+#console .cli-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px solid var(--edge) }
+#console .cli-head code { font-size: 13px; color: var(--muted) }
+#console .cli-panel pre { margin: 0; font-size: 13px; line-height: 1.55; overflow-x: auto }
+#console figcaption { margin-top: 10px; font-size: 14px; color: var(--muted) }
 #console .split { align-items: start }
 .quickstart { display: grid; grid-template-columns: minmax(0,4fr) minmax(0,7fr); gap: 6%; padding-block: 72px }
 .guide-intro { align-self: start; position: sticky; top: 112px }
