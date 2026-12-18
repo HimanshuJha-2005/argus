@@ -40,14 +40,20 @@ export function Quickstart() {
         {java && <Command label="build command" code="mvn package -DskipTests"/>}
       </section>
       <section id="run">
-        <h2>2. Start the Collector</h2>
-        <p>Keep this process running in your first terminal.</p>
-        <Command label="Collector command" code="python -m uvicorn argus_python.collector:app --host 127.0.0.1 --port 4319"/>
-        <p>Open <a href="http://127.0.0.1:4319/health" target="_blank" rel="noreferrer">the local health check</a> and look for <code>{'{"status":"ok"}'}</code>.</p>
+        <h2>2. Launch in one command (Argus CLI)</h2>
+        <p>Installing <code>argus-python</code> registers the <code>argus</code> CLI, which auto-starts the local Collector on <code>127.0.0.1:4319</code> and instruments your service{!java && ' (run from the argus-python directory)'}.</p>
+        <Command label="cli run command" code={java
+          ? 'argus run --jar argus-sample/target/argus-sample-0.1.0-SNAPSHOT.jar --service sample-java'
+          : 'argus run --asgi examples.sample_fastapi:app --service sample-py --port 8000'}/>
+        <p>In a second terminal, inspect live endpoints or enforce the CI leak &amp; drift gate:</p>
+        <Command label="cli gate command" code={java
+          ? 'argus status --service sample-java && argus gate --service sample-java --min-severity HIGH'
+          : 'argus status --service sample-py && argus gate --service sample-py --min-severity HIGH'}/>
       </section>
       <section>
-        <h2>3. Launch the {java ? 'Spring Boot' : 'FastAPI'} sample</h2>
-        <p>In a second terminal at the repository root, run the sample with its Runtime Sensor.</p>
+        <h2>3. Or attach manually (Collector + {java ? 'Spring Boot' : 'FastAPI'})</h2>
+        <p>If your CI pipeline runs the Collector separately, start <code>argus collector</code> in terminal 1 (<a href="http://127.0.0.1:4319/health" target="_blank" rel="noreferrer">health check</a>) and launch your service in terminal 2:</p>
+        <Command label="Collector command" code="argus collector --host 127.0.0.1 --port 4319"/>
         <Command label="service command" code={java
           ? 'java -javaagent:argus-agent/target/argus-agent-0.1.0-SNAPSHOT.jar -jar argus-sample/target/argus-sample-0.1.0-SNAPSHOT.jar --server.address=127.0.0.1 --server.port=8080'
           : 'python -m uvicorn examples.sample_fastapi:app --app-dir argus-python --host 127.0.0.1 --port 8000'}/>
