@@ -25,9 +25,13 @@ MAX_B64_CHARS = 131_072
 MAX_ENDPOINTS = 2048
 MAX_PRODUCERS = 256
 MAX_LABELS_PER_ENDPOINT = 256
+MAX_STATUS_CODES_PER_ENDPOINT = 64
 MAX_ACCUMULATORS_PER_ENDPOINT = 32
 MAX_DURATION_NANOS = 86_400_000_000_000  # 24h in ns; prevents IEEE-754 float OverflowError
 MAX_ALERTS = 200
+MAX_REF_DEPTH = 32
+MAX_CONTRACT_BODY_BYTES = 2 * 1024 * 1024
+MAX_TELEMETRY_BODY_BYTES = 32 * 1024 * 1024
 _ALLOWED_ORIGINS = frozenset(
     {
         "http://localhost:4000",
@@ -40,9 +44,9 @@ _ALERT_SEVERITY_RANK = {"CRITICAL": 3, "HIGH": 2, "MEDIUM": 1, "LOW": 0}
 
 
 class TelemetryBatchIn(BaseModel):
-    service: str = "argus-python-service"
-    runtime: str = "python-asgi"
-    producer_id: str | None = None
+    service: str = Field(default="argus-python-service", max_length=128)
+    runtime: str = Field(default="python-asgi", max_length=64)
+    producer_id: str | None = Field(default=None, max_length=128)
     dropped_events_total: int = 0
     export_failed_events_total: int = 0
     events: list[dict[str, Any]] = Field(default_factory=list, max_length=MAX_BATCH_EVENTS)
@@ -77,18 +81,24 @@ class EndpointRecord:
     def request_schema(self) -> dict[str, Any]:
         for media_type in ("application/json", *sorted(self.request_accumulators)):
             acc = self.request_accumulators.get(media_type)
-            if acc and acc.schema:
-                return acc.schema
+            if acc is not None:
+                schema = acc.schema
+                if schema:
+                    return schema
         return {}
 
     @property
     def response_schema(self) -> dict[str, Any]:
-        for (status, _media), acc in sorted(self.response_accumulators.items()):
-            if 200 <= status < 300 and acc.schema:
-                return acc.schema
-        for (_status, _media), acc in sorted(self.response_accumulators.items()):
-            if acc.schema:
-                return acc.schema
+        ordered = sorted(self.response_accumulators.items())
+        for (status, _media), acc in ordered:
+            if 200 <= status < 300:
+                schema = acc.schema
+                if schema:
+                    return schema
+        for (_status, _media), acc in ordered:
+            schema = acc.schema
+            if schema:
+                return schema
         return {}
 
 
@@ -106,6 +116,7 @@ class CollectorState:
             self.alerts: list[dict[str, Any]] = []
             self._producer_drops: dict[str, int] = {}
             self._producer_export_failures: dict[str, int] = {}
+            self._endpoint_table_drops_total: int = 0
             self.committed_contract: dict[str, Any] | None = None
 
     @property
@@ -117,6 +128,36 @@ class CollectorState:
     def export_failed_events_total(self) -> int:
         with self._lock:
             return sum(self._producer_export_failures.values())
+
+    @property
+    def endpoint_table_drops_total(self) -> int:
+        with self._lock:
+            return self._endpoint_table_drops_total
+
+    @staticmethod
+    def _validate_contract_schema(schema: Any, depth: int = 0) -> None:
+        if depth > MAX_REF_DEPTH or not isinstance(schema, dict):
+            return
+        req = schema.get("required")
+        if req is not None:
+            if not isinstance(req, list) or not all(isinstance(k, str) for k in req):
+                raise ValueError("Schema 'required' must be a list of strings")
+        props = schema.get("properties")
+        if props is not None:
+            if not isinstance(props, dict):
+                raise ValueError("Schema 'properties' must be a JSON object")
+            for prop_schema in props.values():
+                if isinstance(prop_schema, dict):
+                    CollectorState._validate_contract_schema(prop_schema, depth + 1)
+        items = schema.get("items")
+        if isinstance(items, dict):
+            CollectorState._validate_contract_schema(items, depth + 1)
+        for comb in ("anyOf", "oneOf", "allOf"):
+            branches = schema.get(comb)
+            if isinstance(branches, list):
+                for b in branches:
+                    if isinstance(b, dict):
+                        CollectorState._validate_contract_schema(b, depth + 1)
 
     @staticmethod
     def _validate_contract(contract: Any) -> dict[str, Any]:
@@ -132,22 +173,125 @@ class CollectorState:
                 for method_key, op_spec in path_spec.items():
                     if not isinstance(method_key, str) or not isinstance(op_spec, dict):
                         raise ValueError("Each contract operation entry must be an object")
+                    responses = op_spec.get("responses")
+                    if responses is not None:
+                        if not isinstance(responses, dict):
+                            raise ValueError("Operation 'responses' must be a JSON object")
+                        for resp_spec in responses.values():
+                            if isinstance(resp_spec, dict):
+                                content = resp_spec.get("content")
+                                if content is not None and not isinstance(content, dict):
+                                    raise ValueError("Response 'content' must be a JSON object")
+                                if isinstance(content, dict):
+                                    for media_entry in content.values():
+                                        if isinstance(media_entry, dict) and "schema" in media_entry:
+                                            CollectorState._validate_contract_schema(media_entry.get("schema"))
+                    req_body = op_spec.get("requestBody")
+                    if isinstance(req_body, dict):
+                        rb_content = req_body.get("content")
+                        if rb_content is not None and not isinstance(rb_content, dict):
+                            raise ValueError("requestBody 'content' must be a JSON object")
+                        if isinstance(rb_content, dict):
+                            for media_entry in rb_content.values():
+                                if isinstance(media_entry, dict) and "schema" in media_entry:
+                                    CollectorState._validate_contract_schema(media_entry.get("schema"))
+        components = contract.get("components")
+        if isinstance(components, dict):
+            schemas = components.get("schemas")
+            if isinstance(schemas, dict):
+                for schema in schemas.values():
+                    if isinstance(schema, dict):
+                        CollectorState._validate_contract_schema(schema)
         return contract
+
+    def _snapshot_endpoint_for_contract(self, ep: EndpointRecord) -> dict[str, Any]:
+        return {
+            "http_method": ep.http_method,
+            "route_template": ep.route_template,
+            "status_codes": set(ep.status_codes),
+            "request_schemas": {
+                media_type: acc.schema
+                for media_type, acc in sorted(ep.request_accumulators.items())
+            },
+            "response_schemas": {
+                (st, media_type): acc.schema
+                for (st, media_type), acc in sorted(ep.response_accumulators.items())
+            },
+        }
 
     def set_contract(self, contract: dict[str, Any]) -> None:
         validated = self._validate_contract(contract)
         with self._lock:
-            previous = self.committed_contract
+            snapshots = [
+                (key, self._snapshot_endpoint_for_contract(ep))
+                for key, ep in self.endpoints.items()
+            ]
+        # Evaluate contract drift outside the global lock
+        computed: list[tuple[str, bool, bool, list[str]]] = []
+        for key, snap in snapshots:
+            is_shadow, has_drift, drift_reasons = self._compute_contract_result(validated, snap)
+            computed.append((key, is_shadow, has_drift, drift_reasons))
+        with self._lock:
             self.committed_contract = validated
-            try:
-                for ep in self.endpoints.values():
-                    self._evaluate_contract(ep)
-            except Exception:
-                self.committed_contract = previous
-                raise
+            for key, is_shadow, has_drift, drift_reasons in computed:
+                ep = self.endpoints.get(key)
+                if ep is not None:
+                    ep.is_shadow = is_shadow
+                    ep.has_drift = has_drift
+                    ep.drift_reasons = drift_reasons
+
+    def _prepare_event(self, service: str, runtime: str, raw: dict[str, Any]) -> dict[str, Any] | None:
+        try:
+            method = str(raw.get("http_method") or "GET").upper()[:16]
+            template = str(raw.get("route_template") or raw.get("path") or "/unknown")[:512]
+            path = str(raw.get("path") or template)[:512]
+            status = int(raw.get("response_status") or 200)
+            duration_ns = max(0, min(int(raw.get("duration_nanos") or 0), MAX_DURATION_NANOS))
+            principal_id = str(raw.get("principal_id") or "")[:256]
+            raw_roles = raw.get("roles")
+            roles = [str(r)[:64] for r in raw_roles[:32]] if isinstance(raw_roles, (list, tuple)) else []
+            req_headers = raw.get("request_headers") if isinstance(raw.get("request_headers"), dict) else {}
+            resp_headers = raw.get("response_headers") if isinstance(raw.get("response_headers"), dict) else {}
+            event_id = str(raw.get("event_id") or "evt")[:128]
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+        req_bytes = self._decode_b64(raw.get("request_payload"))
+        resp_bytes = self._decode_b64(raw.get("response_payload"))
+        payload_truncated = bool(raw.get("payload_truncated", False))
+        # CPU-intensive scanning runs outside CollectorState._lock
+        req_report = self._inspector.inspect(req_bytes)
+        resp_report = self._inspector.inspect(resp_bytes)
+        return {
+            "service": service,
+            "runtime": runtime,
+            "event_id": event_id,
+            "timestamp_epoch_ms": raw.get("timestamp_epoch_ms"),
+            "method": method,
+            "template": template,
+            "path": path,
+            "status": status,
+            "duration_ns": duration_ns,
+            "principal_id": principal_id,
+            "roles": roles,
+            "req_headers": req_headers,
+            "resp_headers": resp_headers,
+            "req_bytes": req_bytes,
+            "resp_bytes": resp_bytes,
+            "payload_truncated": payload_truncated,
+            "req_report": req_report,
+            "resp_report": resp_report,
+        }
 
     def ingest_batch(self, batch: TelemetryBatchIn) -> int:
         producer_key = str(batch.producer_id or f"{batch.service}:{batch.runtime}")[:128]
+        # Decode and scan payloads outside the global lock
+        prepared = [
+            item
+            for raw in batch.events[:MAX_BATCH_EVENTS]
+            if isinstance(raw, dict)
+            and (item := self._prepare_event(batch.service, batch.runtime, raw)) is not None
+        ]
         with self._lock:
             if producer_key in self._producer_drops or len(self._producer_drops) < MAX_PRODUCERS:
                 self._producer_drops[producer_key] = max(
@@ -163,32 +307,41 @@ class CollectorState:
                     max(0, int(batch.export_failed_events_total)),
                 )
             ingested = 0
-            for raw in batch.events[:MAX_BATCH_EVENTS]:
-                if isinstance(raw, dict):
-                    self._ingest_single(batch.service, batch.runtime, raw)
-                    ingested += 1
+            for item in prepared:
+                self._ingest_prepared(item)
+                ingested += 1
             return ingested
 
     @staticmethod
     def _extract_media_type(headers: dict[str, Any]) -> str:
         for k, v in headers.items():
             if str(k).lower() == "content-type" and v:
-                return str(v).split(";", 1)[0].strip().lower() or "application/json"
+                return str(v).split(";", 1)[0].strip().lower()[:128] or "application/json"
         return "application/json"
 
-    def _ingest_single(self, service: str, runtime: str, raw: dict[str, Any]) -> None:
-        method = str(raw.get("http_method") or "GET").upper()
-        template = str(raw.get("route_template") or raw.get("path") or "/unknown")
-        path = str(raw.get("path") or template)
-        status = int(raw.get("response_status") or 200)
-        duration_ns = max(0, min(int(raw.get("duration_nanos") or 0), MAX_DURATION_NANOS))
-        principal_id = str(raw.get("principal_id") or "")[:256]
-        roles = [str(r)[:64] for r in (raw.get("roles") or [])[:32]]
+    def _ingest_prepared(self, item: dict[str, Any]) -> None:
+        service = item["service"]
+        runtime = item["runtime"]
+        method = item["method"]
+        template = item["template"]
+        path = item["path"]
+        status = item["status"]
+        duration_ns = item["duration_ns"]
+        principal_id = item["principal_id"]
+        roles = item["roles"]
+        req_headers = item["req_headers"]
+        resp_headers = item["resp_headers"]
+        req_bytes = item["req_bytes"]
+        resp_bytes = item["resp_bytes"]
+        payload_truncated = item["payload_truncated"]
+        req_report = item["req_report"]
+        resp_report = item["resp_report"]
 
         key = f"{service}:{method} {template}"
         ep = self.endpoints.get(key)
         if ep is None:
             if len(self.endpoints) >= MAX_ENDPOINTS:
+                self._endpoint_table_drops_total += 1
                 return
             ep = EndpointRecord(
                 service=service,
@@ -202,24 +355,19 @@ class CollectorState:
         ep.durations_ns.append(duration_ns)
         if len(ep.durations_ns) > 500:
             ep.durations_ns.pop(0)
-        ep.status_codes.add(status)
+        if status in ep.status_codes or len(ep.status_codes) < MAX_STATUS_CODES_PER_ENDPOINT:
+            ep.status_codes.add(status)
         if principal_id and (principal_id in ep.principals or len(ep.principals) < MAX_LABELS_PER_ENDPOINT):
             ep.principals.add(principal_id)
         for r in roles:
             if r in ep.roles or len(ep.roles) < MAX_LABELS_PER_ENDPOINT:
                 ep.roles.add(r)
         if path not in ep.sample_paths and len(ep.sample_paths) < 5:
-            ep.sample_paths.append(path[:512])
+            ep.sample_paths.append(path)
 
-        req_headers = raw.get("request_headers") or {}
-        resp_headers = raw.get("response_headers") or {}
         tool_caller = self._detect_tool_caller(req_headers)
         if tool_caller and (tool_caller in ep.tool_callers or len(ep.tool_callers) < MAX_LABELS_PER_ENDPOINT):
             ep.tool_callers.add(tool_caller[:128])
-
-        req_bytes = self._decode_b64(raw.get("request_payload"))
-        resp_bytes = self._decode_b64(raw.get("response_payload"))
-        payload_truncated = bool(raw.get("payload_truncated", False))
 
         if req_bytes:
             req_ct = self._extract_media_type(req_headers)
@@ -235,9 +383,6 @@ class CollectorState:
                     resp_bytes, is_truncated=payload_truncated
                 )
 
-        req_report = self._inspector.inspect(req_bytes)
-        resp_report = self._inspector.inspect(resp_bytes)
-
         if payload_truncated or req_report.inspection_truncated or resp_report.inspection_truncated:
             ep.incomplete_inspection_count += 1
 
@@ -246,8 +391,8 @@ class CollectorState:
                 ep.leak_count += 1
                 self._insert_alert(
                     {
-                        "id": f"{raw.get('event_id', 'evt')}-{len(self.alerts)}",
-                        "timestamp_epoch_ms": raw.get("timestamp_epoch_ms"),
+                        "id": f"{item['event_id']}-{len(self.alerts)}",
+                        "timestamp_epoch_ms": item["timestamp_epoch_ms"],
                         "service": service,
                         "endpoint": ep.endpoint_key,
                         "category": finding.category.value,
@@ -316,10 +461,23 @@ class CollectorState:
 
     @staticmethod
     def _resolve_schema(contract: dict[str, Any], schema: Any, seen_refs: frozenset[str] = frozenset()) -> dict[str, Any]:
+        resolved, _ = CollectorState._resolve_schema_with_refs(contract, schema, seen_refs)
+        return resolved
+
+    @staticmethod
+    def _resolve_schema_with_refs(
+        contract: dict[str, Any],
+        schema: Any,
+        seen_refs: frozenset[str] = frozenset(),
+    ) -> tuple[dict[str, Any], frozenset[str]]:
         if not isinstance(schema, dict):
-            return {}
-        ref = schema.get("$ref")
-        if isinstance(ref, str) and ref.startswith("#/") and ref not in seen_refs:
+            return {}, seen_refs
+        cur: dict[str, Any] = schema
+        seen = seen_refs
+        for _ in range(MAX_REF_DEPTH):
+            ref = cur.get("$ref")
+            if not (isinstance(ref, str) and ref.startswith("#/") and ref not in seen):
+                return cur, seen
             target: Any = contract
             for part in ref[2:].split("/"):
                 unescaped = part.replace("~1", "/").replace("~0", "~")
@@ -328,9 +486,11 @@ class CollectorState:
                 else:
                     target = None
                     break
-            if isinstance(target, dict):
-                return CollectorState._resolve_schema(contract, target, seen_refs | {ref})
-        return schema
+            if not isinstance(target, dict):
+                return cur, seen
+            seen = seen | {ref}
+            cur = target
+        return cur, seen
 
     @classmethod
     def _schema_types(cls, schema: dict[str, Any]) -> set[str]:
@@ -342,6 +502,11 @@ class CollectorState:
             types.update(str(t) for t in raw_type)
         if schema.get("nullable") is True:
             types.add("null")
+        any_of = schema.get("anyOf")
+        if isinstance(any_of, list):
+            for branch in any_of:
+                if isinstance(branch, dict):
+                    types.update(cls._schema_types(branch))
         return types
 
     @classmethod
@@ -353,13 +518,29 @@ class CollectorState:
         *,
         path: str = "",
         seen_refs: frozenset[str] = frozenset(),
+        depth: int = 0,
     ) -> list[str]:
-        dec = cls._resolve_schema(contract, declared, seen_refs)
+        if depth > MAX_REF_DEPTH:
+            return []
+        dec, next_refs = cls._resolve_schema_with_refs(contract, declared, seen_refs)
         obs = observed if isinstance(observed, dict) else {}
         if not dec or not obs:
             return []
 
-        reasons: list[str] = []
+        # Traverse observed anyOf branches so mixed-type observations cannot clear drift
+        obs_any_of = obs.get("anyOf")
+        if isinstance(obs_any_of, list) and not obs.get("type"):
+            reasons: list[str] = []
+            for branch in obs_any_of:
+                if isinstance(branch, dict):
+                    reasons.extend(
+                        cls._find_schema_drift(
+                            contract, dec, branch, path=path, seen_refs=next_refs, depth=depth + 1
+                        )
+                    )
+            return list(dict.fromkeys(reasons))
+
+        reasons = []
         dec_types = cls._schema_types(dec)
         obs_types = cls._schema_types(obs)
         if dec_types and obs_types:
@@ -382,16 +563,23 @@ class CollectorState:
                         if key not in dec_props:
                             field_loc = f"{path}.{key}" if path else key
                             reasons.append(f"undocumented property '{field_loc}'")
-                for req_key in dec.get("required") or []:
-                    if req_key not in obs_props:
-                        field_loc = f"{path}.{req_key}" if path else req_key
-                        reasons.append(f"missing required property '{field_loc}'")
+                req_list = dec.get("required")
+                if isinstance(req_list, list):
+                    for req_key in req_list:
+                        if isinstance(req_key, str) and req_key not in obs_props:
+                            field_loc = f"{path}.{req_key}" if path else req_key
+                            reasons.append(f"missing required property '{field_loc}'")
                 for key, obs_child in obs_props.items():
                     if key in dec_props:
                         child_loc = f"{path}.{key}" if path else key
                         reasons.extend(
                             cls._find_schema_drift(
-                                contract, dec_props[key], obs_child, path=child_loc, seen_refs=seen_refs
+                                contract,
+                                dec_props[key],
+                                obs_child,
+                                path=child_loc,
+                                seen_refs=next_refs,
+                                depth=depth + 1,
                             )
                         )
 
@@ -399,7 +587,7 @@ class CollectorState:
             item_loc = f"{path}[]" if path else "[]"
             reasons.extend(
                 cls._find_schema_drift(
-                    contract, dec["items"], obs["items"], path=item_loc, seen_refs=seen_refs
+                    contract, dec["items"], obs["items"], path=item_loc, seen_refs=next_refs, depth=depth + 1
                 )
             )
         return reasons
@@ -414,39 +602,40 @@ class CollectorState:
                 return declared_content[wildcard]
         return None
 
-    def _evaluate_contract(self, ep: EndpointRecord) -> None:
-        if not self.committed_contract:
-            ep.is_shadow = False
-            ep.has_drift = False
-            ep.drift_reasons = []
-            return
-        path_spec = self._resolve_path_spec(self.committed_contract, ep.route_template)
-        if not isinstance(path_spec, dict) or ep.http_method.lower() not in path_spec:
-            ep.is_shadow = True
-            ep.has_drift = False
-            ep.drift_reasons = []
-            return
-        ep.is_shadow = False
-        op_spec = path_spec[ep.http_method.lower()]
-        responses_spec = op_spec.get("responses") or {}
+    @classmethod
+    def _compute_contract_result(
+        cls,
+        contract: dict[str, Any] | None,
+        snap: dict[str, Any],
+    ) -> tuple[bool, bool, list[str]]:
+        if not contract:
+            return False, False, []
+        path_spec = cls._resolve_path_spec(contract, snap["route_template"])
+        method_key = snap["http_method"].lower()
+        if not isinstance(path_spec, dict) or method_key not in path_spec:
+            return True, False, []
+        op_spec = path_spec[method_key]
+        if not isinstance(op_spec, dict):
+            return False, False, []
+        raw_responses = op_spec.get("responses")
+        responses_spec = raw_responses if isinstance(raw_responses, dict) else {}
         declared_statuses = {str(k) for k in responses_spec.keys()}
-        observed_statuses = {str(s) for s in ep.status_codes}
+        observed_statuses = {str(s) for s in snap["status_codes"]}
 
         reasons: list[str] = []
         req_body_spec = op_spec.get("requestBody")
-        if isinstance(req_body_spec, dict) and ep.request_accumulators:
-            resolved_rb = self._resolve_schema(self.committed_contract, req_body_spec)
+        req_schemas: dict[str, dict[str, Any]] = snap["request_schemas"]
+        if isinstance(req_body_spec, dict) and req_schemas:
+            resolved_rb = cls._resolve_schema(contract, req_body_spec)
             req_content = resolved_rb.get("content")
             if isinstance(req_content, dict) and req_content:
-                for media_type, acc in sorted(ep.request_accumulators.items()):
-                    media_entry = self._media_spec_matches(req_content, media_type)
+                for media_type, schema in req_schemas.items():
+                    media_entry = cls._media_spec_matches(req_content, media_type)
                     if media_entry is None:
                         reasons.append(f"requestBody: undeclared media type '{media_type}'")
                         continue
-                    if acc.schema and isinstance(media_entry.get("schema"), dict):
-                        for detail in self._find_schema_drift(
-                            self.committed_contract, media_entry["schema"], acc.schema
-                        ):
+                    if schema and isinstance(media_entry.get("schema"), dict):
+                        for detail in cls._find_schema_drift(contract, media_entry["schema"], schema):
                             reasons.append(f"requestBody: {detail}")
 
         if declared_statuses and "default" not in declared_statuses:
@@ -454,25 +643,32 @@ class CollectorState:
             if undeclared:
                 reasons.append(f"undeclared HTTP status(es): {', '.join(undeclared)}")
 
-        for (status, media_type), acc in sorted(ep.response_accumulators.items()):
+        for (status, media_type), schema in snap["response_schemas"].items():
             resp_spec = responses_spec.get(str(status)) or responses_spec.get("default")
             if not isinstance(resp_spec, dict):
                 continue
             declared_content = resp_spec.get("content")
             if not isinstance(declared_content, dict) or not declared_content:
                 continue
-            media_entry = self._media_spec_matches(declared_content, media_type)
+            media_entry = cls._media_spec_matches(declared_content, media_type)
             if media_entry is None:
                 reasons.append(f"HTTP {status}: undeclared media type '{media_type}'")
                 continue
-            if acc.schema and isinstance(media_entry.get("schema"), dict):
-                for detail in self._find_schema_drift(
-                    self.committed_contract, media_entry["schema"], acc.schema
-                ):
+            if schema and isinstance(media_entry.get("schema"), dict):
+                for detail in cls._find_schema_drift(contract, media_entry["schema"], schema):
                     reasons.append(f"HTTP {status}: {detail}")
 
-        ep.drift_reasons = list(dict.fromkeys(reasons))[:20]
-        ep.has_drift = bool(ep.drift_reasons)
+        deduped = list(dict.fromkeys(reasons))[:20]
+        return False, bool(deduped), deduped
+
+    def _evaluate_contract(self, ep: EndpointRecord) -> None:
+        if not self.committed_contract:
+            ep.is_shadow = False
+            ep.has_drift = False
+            ep.drift_reasons = []
+            return
+        snap = self._snapshot_endpoint_for_contract(ep)
+        ep.is_shadow, ep.has_drift, ep.drift_reasons = self._compute_contract_result(self.committed_contract, snap)
 
     @staticmethod
     def _detect_tool_caller(headers: dict[str, Any]) -> str:
@@ -515,118 +711,182 @@ class CollectorState:
 
     def build_topology(self, service: str | None = None) -> dict[str, Any]:
         with self._lock:
-            services: dict[str, int] = {}
-            callers: set[str] = set()
-            endpoints_out: list[dict[str, Any]] = []
-            all_durations: list[int] = []
-            warm_durations: list[int] = []
-
-            for key, ep in self.endpoints.items():
-                if service and ep.service != service:
-                    continue
-                services[ep.service] = services.get(ep.service, 0) + ep.request_count
-                callers.update(ep.tool_callers)
-                sorted_d = sorted(ep.durations_ns) or [0]
-                all_durations.extend(sorted_d)
-                if len(ep.durations_ns) > 1:
-                    warm_durations.extend(ep.durations_ns[1:])
-                p50 = self._percentile_ns(sorted_d, 0.50)
-                p99 = self._percentile_ns(sorted_d, 0.99)
-                endpoints_out.append(
-                    {
-                        "id": key,
-                        "service": ep.service,
-                        "runtime": ep.runtime,
-                        "http_method": ep.http_method,
-                        "route_template": ep.route_template,
-                        "endpoint": ep.endpoint_key,
-                        "request_count": ep.request_count,
-                        "p50_ms": round(p50 / 1_000_000, 3),
-                        "p99_ms": round(p99 / 1_000_000, 3),
-                        "status_codes": sorted(ep.status_codes),
-                        "principals": sorted(ep.principals),
-                        "roles": sorted(ep.roles),
-                        "tool_callers": sorted(ep.tool_callers),
-                        "tool_caller_attribution": "self-reported",
-                        "sample_paths": ep.sample_paths,
-                        "request_schema": ep.request_schema,
-                        "response_schema": ep.response_schema,
-                        "leak_count": ep.leak_count,
-                        "incomplete_inspection_count": ep.incomplete_inspection_count,
-                        "is_shadow": ep.is_shadow,
-                        "has_drift": ep.has_drift,
-                        "drift_reasons": list(ep.drift_reasons),
-                    }
+            dropped_total = sum(self._producer_drops.values())
+            export_failed_total = sum(self._producer_export_failures.values())
+            endpoint_table_drops = self._endpoint_table_drops_total
+            active_leaks = len(self.alerts) if not service else sum(
+                1 for a in self.alerts if a.get("service") == service
+            )
+            snapshots = [
+                (
+                    key,
+                    ep.service,
+                    ep.runtime,
+                    ep.http_method,
+                    ep.route_template,
+                    ep.endpoint_key,
+                    ep.request_count,
+                    list(ep.durations_ns),
+                    sorted(ep.status_codes),
+                    sorted(ep.principals),
+                    sorted(ep.roles),
+                    sorted(ep.tool_callers),
+                    list(ep.sample_paths),
+                    ep.request_schema,
+                    ep.response_schema,
+                    ep.leak_count,
+                    ep.incomplete_inspection_count,
+                    ep.is_shadow,
+                    ep.has_drift,
+                    list(ep.drift_reasons),
                 )
+                for key, ep in self.endpoints.items()
+                if not service or ep.service == service
+            ]
 
-            sorted_all = sorted(all_durations) or [0]
-            sorted_warm = sorted(warm_durations) if warm_durations else sorted_all
-            global_p50_ms = round(self._percentile_ns(sorted_all, 0.50) / 1_000_000, 3)
-            global_p99_ms = round(self._percentile_ns(sorted_all, 0.99) / 1_000_000, 3)
-            steady_p99_ms = round(self._percentile_ns(sorted_warm, 0.99) / 1_000_000, 3)
+        services: dict[str, int] = {}
+        callers: set[str] = set()
+        endpoints_out: list[dict[str, Any]] = []
+        all_durations: list[int] = []
+        warm_durations: list[int] = []
 
-            return {
-                "kpis": {
-                    "active_endpoints": len(endpoints_out),
-                    "shadow_endpoints": sum(1 for e in endpoints_out if e["is_shadow"]),
-                    "active_leaks": len(self.list_alerts(service=service)),
-                    "incomplete_inspections_total": sum(
-                        e["incomplete_inspection_count"] for e in endpoints_out
-                    ),
-                    "dropped_events_total": self.dropped_events_total,
-                    "export_failed_events_total": self.export_failed_events_total,
-                    "p50_ms": global_p50_ms,
-                    "p99_ms": global_p99_ms,
-                    "steady_p99_ms": steady_p99_ms,
-                },
-                "services": [{"id": s, "request_count": count} for s, count in services.items()],
-                "tool_callers": sorted(callers),
-                "endpoints": endpoints_out,
-            }
+        for (
+            key,
+            ep_service,
+            ep_runtime,
+            ep_method,
+            ep_template,
+            ep_key,
+            ep_req_count,
+            ep_durations,
+            ep_statuses,
+            ep_principals,
+            ep_roles,
+            ep_tool_callers,
+            ep_sample_paths,
+            ep_req_schema,
+            ep_resp_schema,
+            ep_leak_count,
+            ep_incomplete_count,
+            ep_is_shadow,
+            ep_has_drift,
+            ep_drift_reasons,
+        ) in snapshots:
+            services[ep_service] = services.get(ep_service, 0) + ep_req_count
+            callers.update(ep_tool_callers)
+            sorted_d = sorted(ep_durations) or [0]
+            all_durations.extend(sorted_d)
+            if len(ep_durations) > 1:
+                warm_durations.extend(ep_durations[1:])
+            p50 = self._percentile_ns(sorted_d, 0.50)
+            p99 = self._percentile_ns(sorted_d, 0.99)
+            endpoints_out.append(
+                {
+                    "id": key,
+                    "service": ep_service,
+                    "runtime": ep_runtime,
+                    "http_method": ep_method,
+                    "route_template": ep_template,
+                    "endpoint": ep_key,
+                    "request_count": ep_req_count,
+                    "p50_ms": round(p50 / 1_000_000, 3),
+                    "p99_ms": round(p99 / 1_000_000, 3),
+                    "status_codes": ep_statuses,
+                    "principals": ep_principals,
+                    "roles": ep_roles,
+                    "tool_callers": ep_tool_callers,
+                    "tool_caller_attribution": "self-reported",
+                    "sample_paths": ep_sample_paths,
+                    "request_schema": ep_req_schema,
+                    "response_schema": ep_resp_schema,
+                    "leak_count": ep_leak_count,
+                    "incomplete_inspection_count": ep_incomplete_count,
+                    "is_shadow": ep_is_shadow,
+                    "has_drift": ep_has_drift,
+                    "drift_reasons": ep_drift_reasons,
+                }
+            )
+
+        sorted_all = sorted(all_durations) or [0]
+        sorted_warm = sorted(warm_durations) if warm_durations else sorted_all
+        global_p50_ms = round(self._percentile_ns(sorted_all, 0.50) / 1_000_000, 3)
+        global_p99_ms = round(self._percentile_ns(sorted_all, 0.99) / 1_000_000, 3)
+        steady_p99_ms = round(self._percentile_ns(sorted_warm, 0.99) / 1_000_000, 3)
+
+        return {
+            "kpis": {
+                "active_endpoints": len(endpoints_out),
+                "shadow_endpoints": sum(1 for e in endpoints_out if e["is_shadow"]),
+                "active_leaks": active_leaks,
+                "incomplete_inspections_total": sum(
+                    e["incomplete_inspection_count"] for e in endpoints_out
+                ),
+                "dropped_events_total": dropped_total,
+                "export_failed_events_total": export_failed_total,
+                "endpoint_table_drops_total": endpoint_table_drops,
+                "p50_ms": global_p50_ms,
+                "p99_ms": global_p99_ms,
+                "steady_p99_ms": steady_p99_ms,
+            },
+            "services": [{"id": s, "request_count": count} for s, count in services.items()],
+            "tool_callers": sorted(callers),
+            "endpoints": endpoints_out,
+        }
 
     def build_openapi(self, service: str | None = None) -> dict[str, Any]:
         with self._lock:
-            paths: dict[str, Any] = {}
-            for ep in self.endpoints.values():
-                if service and ep.service != service:
-                    continue
-                path_item = paths.setdefault(ep.route_template, {})
-                method_key = ep.http_method.lower()
-                if method_key in path_item:
-                    continue
-                operation: dict[str, Any] = {
-                    "summary": f"{ep.http_method} {ep.route_template}",
-                    "x-argus-service": ep.service,
-                    "responses": {},
-                }
-                req_content = {
-                    media_type: {"schema": acc.schema}
-                    for media_type, acc in sorted(ep.request_accumulators.items())
-                    if acc.schema
-                }
-                if req_content:
-                    operation["requestBody"] = {"content": req_content}
-                for status in sorted(ep.status_codes):
-                    resp_obj: dict[str, Any] = {"description": f"Observed HTTP {status}"}
-                    resp_content = {
-                        media_type: {"schema": acc.schema}
-                        for (st, media_type), acc in sorted(ep.response_accumulators.items())
-                        if st == status and acc.schema
-                    }
-                    if resp_content:
-                        resp_obj["content"] = resp_content
-                    operation["responses"][str(status)] = resp_obj
-                path_item[method_key] = operation
+            snapshots = [
+                (
+                    ep.service,
+                    ep.http_method,
+                    ep.route_template,
+                    sorted(ep.status_codes),
+                    {mt: acc.schema for mt, acc in sorted(ep.request_accumulators.items())},
+                    {(st, mt): acc.schema for (st, mt), acc in sorted(ep.response_accumulators.items())},
+                )
+                for ep in self.endpoints.values()
+                if not service or ep.service == service
+            ]
 
-            return {
-                "openapi": "3.1.0",
-                "info": {
-                    "title": "Argus Living Contract",
-                    "version": "0.1.0",
-                    "description": "Auto-synthesized from live in-process Runtime Sensor telemetry.",
-                },
-                "paths": paths,
+        paths: dict[str, Any] = {}
+        for ep_service, ep_method, ep_template, statuses, req_schemas, resp_schemas in snapshots:
+            path_item = paths.setdefault(ep_template, {})
+            method_key = ep_method.lower()
+            if method_key in path_item:
+                continue
+            operation: dict[str, Any] = {
+                "summary": f"{ep_method} {ep_template}",
+                "x-argus-service": ep_service,
+                "responses": {},
             }
+            req_content = {
+                media_type: {"schema": schema}
+                for media_type, schema in req_schemas.items()
+                if schema
+            }
+            if req_content:
+                operation["requestBody"] = {"content": req_content}
+            by_status: dict[int, dict[str, Any]] = {}
+            for (st, media_type), schema in resp_schemas.items():
+                if schema:
+                    by_status.setdefault(st, {})[media_type] = {"schema": schema}
+            for status in statuses:
+                resp_obj: dict[str, Any] = {"description": f"Observed HTTP {status}"}
+                resp_content = by_status.get(status)
+                if resp_content:
+                    resp_obj["content"] = resp_content
+                operation["responses"][str(status)] = resp_obj
+            path_item[method_key] = operation
+
+        return {
+            "openapi": "3.1.0",
+            "info": {
+                "title": "Argus Living Contract",
+                "version": "0.1.0",
+                "description": "Auto-synthesized from live in-process Runtime Sensor telemetry.",
+            },
+            "paths": paths,
+        }
 
 
 def create_collector_app(
@@ -650,7 +910,7 @@ def create_collector_app(
 
     @app.middleware("http")
     async def security_guard(request: Request, call_next: Any) -> Any:
-        if request.url.path != "/health":
+        if request.url.path != "/health" and request.method != "OPTIONS":
             if expected_token:
                 auth_header = request.headers.get("authorization") or ""
                 if not auth_header.startswith("Bearer ") or not hmac.compare_digest(
@@ -669,6 +929,30 @@ def create_collector_app(
                     return JSONResponse(status_code=415, content={"detail": "Unsupported Media Type"})
                 if request.url.path == "/v1/reset" and ct and ct != "application/json":
                     return JSONResponse(status_code=415, content={"detail": "Unsupported Media Type"})
+                max_body = (
+                    MAX_CONTRACT_BODY_BYTES
+                    if request.url.path == "/v1/contract"
+                    else MAX_TELEMETRY_BODY_BYTES
+                    if request.url.path == "/v1/telemetry"
+                    else 0
+                )
+                if max_body > 0:
+                    cl_header = request.headers.get("content-length")
+                    if cl_header is not None:
+                        try:
+                            if int(cl_header) > max_body:
+                                return JSONResponse(status_code=413, content={"detail": "Payload Too Large"})
+                        except ValueError:
+                            return JSONResponse(status_code=400, content={"detail": "Invalid Content-Length"})
+                    # Streaming byte cap when Content-Length is missing or spoofed
+                    total_bytes = 0
+                    chunks: list[bytes] = []
+                    async for chunk in request.stream():
+                        total_bytes += len(chunk)
+                        if total_bytes > max_body:
+                            return JSONResponse(status_code=413, content={"detail": "Payload Too Large"})
+                        chunks.append(chunk)
+                    request._body = b"".join(chunks)
         return await call_next(request)
 
     @app.get("/health")
