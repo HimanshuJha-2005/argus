@@ -25,11 +25,19 @@ _SEVERITY_RANK = {
 }
 
 
-def _iter_json_strings(node: object, max_strings: int = 1024) -> list[str]:
-    """Iteratively extracts string keys and values from parsed JSON without recursion."""
+def _iter_json_strings(node: object, max_strings: int = 1024) -> tuple[list[str], bool]:
+    """Iteratively extracts string keys and values from parsed JSON without recursion.
+
+    Returns (strings, truncated). Handles tuples produced by object_pairs_hook so
+    duplicate object keys cannot hide earlier escaped values.
+    """
     out: list[str] = []
     stack: list[object] = [node]
-    while stack and len(out) < max_strings:
+    truncated = False
+    while stack:
+        if len(out) >= max_strings:
+            truncated = True
+            break
         cur = stack.pop()
         if isinstance(cur, str):
             if cur:
@@ -37,11 +45,14 @@ def _iter_json_strings(node: object, max_strings: int = 1024) -> list[str]:
         elif isinstance(cur, dict):
             for k, v in cur.items():
                 if isinstance(k, str) and k:
+                    if len(out) >= max_strings:
+                        truncated = True
+                        break
                     out.append(k)
                 stack.append(v)
-        elif isinstance(cur, list):
+        elif isinstance(cur, (list, tuple)):
             stack.extend(cur)
-    return out
+    return out, truncated
 
 
 class PayloadInspector:
@@ -65,7 +76,9 @@ class PayloadInspector:
         max_bytes = max(1, self.policy.max_inspect_bytes)
         inspection_truncated = len(raw_bytes) > max_bytes
         bounded_bytes = raw_bytes[:max_bytes] if inspection_truncated else raw_bytes
-        text = bounded_bytes.decode("utf-8", errors="replace")
+        text = bounded_bytes.decode("utf-8-sig", errors="replace")
+        if text.startswith("\ufeff"):
+            text = text[1:]
 
         findings: list[SecurityFinding] = []
         occupied_spans: list[tuple[int, int]] = []
@@ -117,13 +130,18 @@ class PayloadInspector:
 
         _scan_text(text, record_spans=True)
 
-        if "\\" in text and text.lstrip().startswith(("{", "[")):
+        stripped_text = text.lstrip()
+        if "\\" in text and stripped_text.startswith(("{", "[", '"')):
             try:
-                parsed = json.loads(text)
+                parsed = json.loads(stripped_text, object_pairs_hook=list)
             except (json.JSONDecodeError, RecursionError, ValueError):
                 parsed = None
+                inspection_truncated = True
             if parsed is not None:
-                for decoded_str in _iter_json_strings(parsed):
+                decoded_strings, strings_truncated = _iter_json_strings(parsed)
+                if strings_truncated:
+                    inspection_truncated = True
+                for decoded_str in decoded_strings:
                     _scan_text(decoded_str, record_spans=False)
 
         schema: dict[str, object] = {}
