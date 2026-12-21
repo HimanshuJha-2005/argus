@@ -6,7 +6,9 @@ import asyncio
 import contextlib
 import json
 import math
+import os
 import time
+import uuid
 from dataclasses import dataclass
 from typing import Callable, Literal
 
@@ -115,6 +117,7 @@ class LoopbackExporter:
         self._collector_url = collector_url
         self._uds_path = uds_path
         self._service_name = service_name
+        self._producer_id = f"python-{os.getpid()}-{uuid.uuid4().hex[:8]}"
         self._batch_size = batch_size
         self._flush_interval_seconds = flush_interval_seconds
         self._request_timeout_seconds = request_timeout_seconds
@@ -250,7 +253,9 @@ class LoopbackExporter:
                 {
                     "service": self._service_name,
                     "runtime": "python-asgi",
+                    "producer_id": self._producer_id,
                     "dropped_events_total": self._buffer.dropped_events_total,
+                    "export_failed_events_total": self._export_failed_events_total,
                     "events": [event.to_wire_dict() for event in batch],
                 },
                 separators=(",", ":"),
