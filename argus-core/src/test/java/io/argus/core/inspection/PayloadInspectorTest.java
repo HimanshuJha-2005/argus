@@ -78,4 +78,59 @@ class PayloadInspectorTest {
                 .contains("\"userId\":{\"type\":\"string\"}")
                 .contains("\"role\":{\"type\":\"string\"}");
     }
+
+    @Test
+    @DisplayName("Should detect escaped secrets with UTF-8 BOM, duplicate keys, top-level strings, and headers")
+    void shouldHandleBomDuplicateKeysTopLevelStringAndHeaders() {
+        String escapedStripe = "\\u0073k_live_dummy_test_sample_token_998124";
+
+        // Leading UTF-8 BOM
+        String bomPayload = "\uFEFF{\"k\":\"" + escapedStripe + "\"}";
+        InspectionReport bomReport = inspector.inspect(new InspectableTransaction(
+                "POST", "/bom", Map.of(), bomPayload.getBytes(StandardCharsets.UTF_8), 200
+        ));
+        assertThat(bomReport.hasLeaks()).isTrue();
+        assertThat(bomReport.inferredSchema()).contains("\"type\":\"object\"");
+
+        // Duplicate JSON keys hiding escaped secret in earlier value
+        String dupPayload = "{\"a\":\"" + escapedStripe + "\",\"a\":\"safe\"}";
+        InspectionReport dupReport = inspector.inspect(new InspectableTransaction(
+                "POST", "/dup", Map.of(), dupPayload.getBytes(StandardCharsets.UTF_8), 200
+        ));
+        assertThat(dupReport.hasLeaks()).isTrue();
+
+        // Top-level JSON string literal
+        String topStrPayload = "\"" + escapedStripe + "\"";
+        InspectionReport strReport = inspector.inspect(new InspectableTransaction(
+                "POST", "/str", Map.of(), topStrPayload.getBytes(StandardCharsets.UTF_8), 200
+        ));
+        assertThat(strReport.hasLeaks()).isTrue();
+
+        // Invalid JSON with backslash marks inspectionTruncated=true
+        String brokenJson = "{\"a\":\"" + escapedStripe + "\"";
+        InspectionReport brokenReport = inspector.inspect(new InspectableTransaction(
+                "POST", "/broken", Map.of(), brokenJson.getBytes(StandardCharsets.UTF_8), 200
+        ));
+        assertThat(brokenReport.inspectionTruncated()).isTrue();
+
+        // Secret in headers with empty body
+        String dummyStripe = "sk" + "_live_dummy_test_sample_token_998124";
+        InspectionReport hdrReport = inspector.inspect(new InspectableTransaction(
+                "GET", "/hdr", Map.of("X-Custom", dummyStripe), new byte[0], 200
+        ));
+        assertThat(hdrReport.hasLeaks()).isTrue();
+
+        // Sensitive key redaction parity (GitHub, Google, Slack, credential URI)
+        String ghKey = "gh" + "p_123456789012345678901234567890123456";
+        String keyPayload = "{\"" + ghKey + "\":1,\"postgres://user:pass@host/db\":2,\"AIzaSyDummyGoogleKey012345678901234567\":3,\"xoxb-1234567890-abcdef\":4}";
+        InspectionReport keyReport = inspector.inspect(new InspectableTransaction(
+                "POST", "/keys", Map.of(), keyPayload.getBytes(StandardCharsets.UTF_8), 200
+        ));
+        assertThat(keyReport.inferredSchema())
+                .doesNotContain(ghKey)
+                .doesNotContain("postgres://")
+                .doesNotContain("AIzaSyDummyGoogleKey")
+                .doesNotContain("xoxb-1234567890")
+                .contains("<redacted_key>");
+    }
 }
