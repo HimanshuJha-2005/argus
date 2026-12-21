@@ -26,6 +26,10 @@ public final class DispatcherServletAdvice {
     private static final String REDACTED = "[REDACTED]";
     private static final String SECURITY_CONTEXT_HOLDER_CLASS =
             "org.springframework.security.core.context.SecurityContextHolder";
+    private static final String ANONYMOUS_AUTH_TOKEN_CLASS =
+            "org.springframework.security.authentication.AnonymousAuthenticationToken";
+    private static final int MAX_CAPTURED_HEADERS = 128;
+    private static final int MAX_HEADER_VALUE_LENGTH = 4096;
 
     private DispatcherServletAdvice() {}
 
@@ -122,7 +126,7 @@ public final class DispatcherServletAdvice {
             Object ctx = holderCls.getMethod("getContext").invoke(null);
             if (ctx != null) {
                 Object auth = ctx.getClass().getMethod("getAuthentication").invoke(ctx);
-                if (auth != null) {
+                if (auth != null && isAuthenticatedSpringAuth(auth)) {
                     Object nameObj = auth.getClass().getMethod("getName").invoke(auth);
                     if (nameObj != null && !nameObj.toString().isBlank()) {
                         principalId = nameObj.toString();
@@ -163,14 +167,14 @@ public final class DispatcherServletAdvice {
             return Map.of();
         }
         Map<String, String> sanitized = new LinkedHashMap<>();
-        while (names.hasMoreElements()) {
+        while (names.hasMoreElements() && sanitized.size() < MAX_CAPTURED_HEADERS) {
             Object raw = names.nextElement();
             if (raw == null) continue;
             String rawName = raw.toString();
-            String key = rawName.toLowerCase(Locale.ROOT);
+            String key = rawName.trim().toLowerCase(Locale.ROOT);
             Object valObj = invokeWithArg(request, "getHeader", String.class, rawName);
             String val = valObj != null ? valObj.toString() : "";
-            sanitized.put(key, isSensitiveHeader(key) ? REDACTED : val);
+            sanitized.put(key, isSensitiveHeader(key) ? REDACTED : boundHeaderValue(val));
         }
         return sanitized;
     }
@@ -182,14 +186,31 @@ public final class DispatcherServletAdvice {
         }
         Map<String, String> sanitized = new LinkedHashMap<>();
         for (Object raw : names) {
+            if (sanitized.size() >= MAX_CAPTURED_HEADERS) break;
             if (raw == null) continue;
             String rawName = raw.toString();
-            String key = rawName.toLowerCase(Locale.ROOT);
+            String key = rawName.trim().toLowerCase(Locale.ROOT);
             Object valObj = invokeWithArg(response, "getHeader", String.class, rawName);
             String val = valObj != null ? valObj.toString() : "";
-            sanitized.put(key, isSensitiveHeader(key) ? REDACTED : val);
+            sanitized.put(key, isSensitiveHeader(key) ? REDACTED : boundHeaderValue(val));
         }
         return sanitized;
+    }
+
+    private static String boundHeaderValue(String value) {
+        return value.length() > MAX_HEADER_VALUE_LENGTH ? value.substring(0, MAX_HEADER_VALUE_LENGTH) : value;
+    }
+
+    private static boolean isAuthenticatedSpringAuth(Object auth) {
+        if (ANONYMOUS_AUTH_TOKEN_CLASS.equals(auth.getClass().getName())) {
+            return false;
+        }
+        try {
+            Object res = auth.getClass().getMethod("isAuthenticated").invoke(auth);
+            return Boolean.TRUE.equals(res);
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private static String getHeaderIgnoreCase(Object request, String lowerName) {
@@ -257,13 +278,32 @@ public final class DispatcherServletAdvice {
     }
 
     private static boolean isSensitiveHeader(String lowerKey) {
+        if (lowerKey == null || lowerKey.isEmpty()) {
+            return false;
+        }
         return lowerKey.equals("authorization")
                 || lowerKey.equals("proxy-authorization")
                 || lowerKey.equals("cookie")
                 || lowerKey.equals("set-cookie")
                 || lowerKey.equals("x-api-key")
-                || lowerKey.contains("token")
+                || lowerKey.equals("x-auth-token")
+                || lowerKey.equals("x-access-token")
+                || lowerKey.equals("x-secret-key")
+                || lowerKey.equals("x-amz-security-token")
+                || lowerKey.equals("x-csrf-token")
+                || lowerKey.equals("x-xsrf-token")
+                || lowerKey.equals("www-authenticate")
+                || lowerKey.equals("proxy-authenticate")
+                || lowerKey.equals("x-session-token")
                 || lowerKey.contains("secret")
-                || lowerKey.contains("password");
+                || lowerKey.contains("token")
+                || lowerKey.contains("password")
+                || lowerKey.contains("passwd")
+                || lowerKey.contains("credential")
+                || lowerKey.contains("api-key")
+                || lowerKey.contains("apikey")
+                || lowerKey.contains("private-key")
+                || lowerKey.contains("authorization")
+                || lowerKey.contains("cookie");
     }
 }
