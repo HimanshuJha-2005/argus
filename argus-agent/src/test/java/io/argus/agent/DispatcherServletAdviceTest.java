@@ -128,6 +128,55 @@ class DispatcherServletAdviceTest {
         assertThat(tx.payloadTruncated()).isFalse();
     }
 
+    @Test
+    @DisplayName("Should redact expanded credential header names and bound header count and length")
+    void shouldRedactExpandedSensitiveHeadersAndBoundSize() {
+        Map<String, String> reqHeaders = new java.util.LinkedHashMap<>();
+        reqHeaders.put("Api-Key", "k1");
+        reqHeaders.put("X-Apikey", "k2");
+        reqHeaders.put("X-Credential", "k3");
+        reqHeaders.put("X-Private-Key", "k4");
+        reqHeaders.put("X-Passwd", "k5");
+        reqHeaders.put("X-Long-Header", "a".repeat(8000));
+        for (int i = 0; i < 150; i++) {
+            reqHeaders.put("X-Extra-" + i, "v");
+        }
+        Map<String, String> respHeaders = Map.of(
+                "WWW-Authenticate", "Bearer realm=test",
+                "Proxy-Authenticate", "Basic realm=proxy"
+        );
+
+        HttpServletRequest req = createFakeRequest("GET", "/hdr", Map.of(), reqHeaders);
+        HttpServletResponse resp = createFakeResponse(401, respHeaders);
+        DispatcherServletAdvice.emitCaptured(System.nanoTime(), req, resp, new byte[0], new byte[0], false);
+
+        List<CapturedTransaction> drained = new ArrayList<>();
+        ringBuffer.drainTo(drained::add, 10);
+        CapturedTransaction tx = drained.getFirst();
+
+        assertThat(tx.requestHeaders()).hasSizeLessThanOrEqualTo(128);
+        if (tx.requestHeaders().containsKey("api-key")) {
+            assertThat(tx.requestHeaders().get("api-key")).isEqualTo("[REDACTED]");
+        }
+        if (tx.requestHeaders().containsKey("x-apikey")) {
+            assertThat(tx.requestHeaders().get("x-apikey")).isEqualTo("[REDACTED]");
+        }
+        if (tx.requestHeaders().containsKey("x-credential")) {
+            assertThat(tx.requestHeaders().get("x-credential")).isEqualTo("[REDACTED]");
+        }
+        if (tx.requestHeaders().containsKey("x-private-key")) {
+            assertThat(tx.requestHeaders().get("x-private-key")).isEqualTo("[REDACTED]");
+        }
+        if (tx.requestHeaders().containsKey("x-passwd")) {
+            assertThat(tx.requestHeaders().get("x-passwd")).isEqualTo("[REDACTED]");
+        }
+        if (tx.requestHeaders().containsKey("x-long-header")) {
+            assertThat(tx.requestHeaders().get("x-long-header")).hasSize(4096);
+        }
+        assertThat(tx.responseHeaders().get("www-authenticate")).isEqualTo("[REDACTED]");
+        assertThat(tx.responseHeaders().get("proxy-authenticate")).isEqualTo("[REDACTED]");
+    }
+
     // Helper dynamic proxies for lightweight servlet test fakes (no heavy servlet container needed)
     private static HttpServletRequest createFakeRequest(String method, String uri, Map<String, Object> attributes) {
         return createFakeRequest(method, uri, attributes, Map.of());
