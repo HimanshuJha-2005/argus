@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from argus_python import gate as argus_gate
+from argus_python.config import SensorConfig
 from argus_python.middleware import ArgusASGIMiddleware
 
 DEFAULT_COLLECTOR_URL = "http://127.0.0.1:4319"
@@ -201,10 +202,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 f"-javaagent:{agent_jar}",
                 f"-Dargus.service.name={service_name}",
                 f"-Dargus.collector.url={collector_url}/v1/telemetry",
-                "-jar",
-                str(args.jar),
-                *extra,
             ]
+            collector_token = (os.environ.get("ARGUS_COLLECTOR_TOKEN") or "").strip()
+            if collector_token:
+                cmd.append(f"-Dargus.collector.token={collector_token}")
+            cmd.extend(["-jar", str(args.jar), *extra])
             proc = subprocess.run(cmd)
             exit_code = int(proc.returncode or 0)
         elif args.asgi is not None:
@@ -212,11 +214,15 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
             target_app = _load_asgi_target(args.asgi)
             service_name = service_name or args.asgi.split(":", 1)[0]
+            collector_token = (os.environ.get("ARGUS_COLLECTOR_TOKEN") or "").strip()
             _print_banner(f"Wrapping ASGI app '{args.asgi}' on http://{args.host}:{args.port}")
             wrapped = ArgusASGIMiddleware(
                 target_app,
-                service_name=service_name,
-                collector_url=f"{collector_url}/v1/telemetry",
+                config=SensorConfig(
+                    service_name=service_name,
+                    collector_url=f"{collector_url}/v1/telemetry",
+                    collector_token=collector_token,
+                ),
             )
             uvicorn.run(wrapped, host=args.host, port=args.port)
         else:
