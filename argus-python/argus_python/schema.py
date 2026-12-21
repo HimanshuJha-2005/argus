@@ -6,6 +6,10 @@ import json
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from argus_python.scanners.entropy import iter_entropy_matches
+from argus_python.scanners.pii import iter_pii_matches
+from argus_python.scanners.secrets import iter_secret_matches
+
 SchemaStatus = Literal[
     "empty",
     "valid_json",
@@ -28,6 +32,8 @@ _SENSITIVE_KEY_PATTERNS = (
     "sk_test_",
     "pk_live_",
     "pk_test_",
+    "rk_live_",
+    "rk_test_",
     "AKIA",
     "ASIA",
     "ghp_",
@@ -38,18 +44,32 @@ _SENSITIVE_KEY_PATTERNS = (
     "github_pat_",
     "AIza",
     "xoxb-",
+    "xoxa-",
     "xoxp-",
+    "xoxr-",
+    "xoxs-",
+    "xapp-",
     "-----BEGIN ",
     "://",
 )
 
 
 def _is_sensitive_property_name(name: str) -> bool:
+    if not name:
+        return False
     if "@" in name and "." in name.split("@", 1)[-1]:
         return True
-    if name.startswith("eyJ") and name.count(".") >= 2:
+    if "eyJ" in name and name.count(".") >= 2:
         return True
-    return any(pat in name for pat in _SENSITIVE_KEY_PATTERNS)
+    if any(pat in name for pat in _SENSITIVE_KEY_PATTERNS):
+        return True
+    if any(True for _ in iter_secret_matches(name)):
+        return True
+    if any(True for _ in iter_pii_matches(name)):
+        return True
+    if any(True for _ in iter_entropy_matches(name)):
+        return True
+    return False
 
 
 def _count_schema_properties(schema: dict[str, Any]) -> int:
@@ -66,6 +86,11 @@ def _count_schema_properties(schema: dict[str, Any]) -> int:
         items = cur.get("items")
         if isinstance(items, dict):
             stack.append(items)
+        any_of = cur.get("anyOf")
+        if isinstance(any_of, list):
+            for branch in any_of:
+                if isinstance(branch, dict):
+                    stack.append(branch)
     return total
 
 
@@ -371,7 +396,7 @@ def infer_schema_observation(
             return SchemaInferenceResult(schema={}, status="truncated", truncated=True)
         if len(raw_bytes) > max_bytes:
             return SchemaInferenceResult(schema={}, status="size_exceeded", truncated=True)
-        text = raw_bytes.decode("utf-8", errors="replace")
+        text = raw_bytes.decode("utf-8-sig", errors="replace")
     else:
         text = str(payload)
         if not text.strip():
@@ -385,6 +410,8 @@ def infer_schema_observation(
         ):
             return SchemaInferenceResult(schema={}, status="size_exceeded", truncated=True)
 
+    if text.startswith("\ufeff"):
+        text = text[1:]
     stripped = text.lstrip()
     if not stripped:
         return SchemaInferenceResult(schema={}, status="empty")
