@@ -6,12 +6,20 @@ import fnmatch
 import json
 import os
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
 
+from argus_python.config import is_loopback_url
+
 _SEVERITY_RANK = {"LOW": 0, "MEDIUM": 1, "HIGH": 2, "CRITICAL": 3}
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
+        raise urllib.error.HTTPError(req.full_url, code, f"Redirects disabled for gate requests ({newurl})", headers, fp)
 
 
 def _use_color() -> bool:
@@ -22,11 +30,27 @@ def _c(code: str, text: str) -> str:
     return f"\033[{code}m{text}\033[0m" if _use_color() else text
 
 
-def http_json(url: str, *, method: str = "GET", body: dict[str, Any] | None = None) -> dict[str, Any]:
+def http_json(
+    url: str,
+    *,
+    method: str = "GET",
+    body: dict[str, Any] | None = None,
+    token: str | None = None,
+    allow_remote: bool = False,
+) -> dict[str, Any]:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in {"http", "https"}:
+        raise ValueError(f"Unsupported collector URL scheme: {parsed.scheme!r}")
+    if not allow_remote and not is_loopback_url(url):
+        raise ValueError(f"collector_url must target loopback: {url!r}")
     data = json.dumps(body).encode("utf-8") if body is not None else None
-    headers = {"Content-Type": "application/json"} if data is not None else {}
+    headers: dict[str, str] = {"Content-Type": "application/json"} if data is not None else {}
+    resolved_token = (token if token is not None else (os.environ.get("ARGUS_COLLECTOR_TOKEN") or "")).strip()
+    if resolved_token:
+        headers["Authorization"] = f"Bearer {resolved_token}"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=5) as resp:
+    opener = urllib.request.build_opener(_NoRedirectHandler)
+    with opener.open(req, timeout=5) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -91,11 +115,16 @@ def evaluate_gate(
     alerts: list[dict[str, Any]],
     fail_on_shadow: bool = True,
     fail_on_drift: bool = True,
+    fail_on_incomplete: bool = True,
     policy: dict[str, Any] | None = None,
 ) -> int:
     """Returns 0 if clean, 1 if any security or contract violation is present."""
     kpis = topology.get("kpis") or {}
     shadow_count = int(kpis.get("shadow_endpoints") or 0)
+    dropped_count = int(kpis.get("dropped_events_total") or 0)
+    export_failed_count = int(kpis.get("export_failed_events_total") or 0)
+    incomplete_count = int(kpis.get("incomplete_inspections_total") or 0)
+    endpoint_drops_count = int(kpis.get("endpoint_table_drops_total") or 0)
     endpoints = topology.get("endpoints") or []
     drift_count = sum(1 for ep in endpoints if ep.get("has_drift"))
     filtered_alerts = filter_alerts(alerts, policy)
@@ -106,6 +135,15 @@ def evaluate_gate(
         failures.append(f"{len(filtered_alerts)} secret/PII leak alert(s) detected")
     if fail_on_shadow and shadow_count > 0:
         failures.append(f"{shadow_count} undocumented shadow endpoint(s) detected")
+    if fail_on_incomplete:
+        if dropped_count > 0:
+            failures.append(f"{dropped_count} telemetry event(s) dropped in sensor ring buffer")
+        if export_failed_count > 0:
+            failures.append(f"{export_failed_count} telemetry event(s) failed export to Collector")
+        if incomplete_count > 0:
+            failures.append(f"{incomplete_count} payload inspection(s) were truncated or incomplete")
+        if endpoint_drops_count > 0:
+            failures.append(f"{endpoint_drops_count} event(s) dropped due to Collector endpoint table cap")
     if fail_on_drift and drift_count > 0:
         failures.append(f"{drift_count} endpoint(s) with OpenAPI contract drift")
         for ep in endpoints:
