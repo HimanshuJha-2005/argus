@@ -5,6 +5,8 @@ import net.bytebuddy.agent.builder.AgentBuilder;
 import net.bytebuddy.asm.Advice;
 
 import java.lang.instrument.Instrumentation;
+import java.util.List;
+import java.util.Map;
 
 import static net.bytebuddy.matcher.ElementMatchers.named;
 import static net.bytebuddy.matcher.ElementMatchers.takesArguments;
@@ -26,7 +28,7 @@ public final class ArgusAgent {
                 TelemetryRingBuffer.create(
                         DEFAULT_RING_BUFFER_CAPACITY,
                         DEFAULT_MAX_BUFFER_BYTES,
-                        tx -> tx.requestPayload().length + tx.responsePayload().length
+                        ArgusAgent::estimateTransactionBytes
                 );
         SensorBridge.registerRingBuffer(ringBuffer);
 
@@ -46,6 +48,44 @@ public final class ArgusAgent {
         buildAgentBuilder().installOn(inst);
 
         System.out.println("[Argus] Runtime sensor initialized with capacity " + DEFAULT_RING_BUFFER_CAPACITY);
+    }
+
+    static int estimateTransactionBytes(CapturedTransaction tx) {
+        if (tx == null) {
+            return 0;
+        }
+        long total = 0L;
+        if (tx.requestPayload() != null) total += tx.requestPayload().length;
+        if (tx.responsePayload() != null) total += tx.responsePayload().length;
+        total += estimateStringBytes(tx.httpMethod());
+        total += estimateStringBytes(tx.routeTemplate());
+        total += estimateStringBytes(tx.path());
+        total += estimateStringBytes(tx.principalId());
+        total += estimateMapBytes(tx.requestHeaders());
+        total += estimateMapBytes(tx.responseHeaders());
+        List<String> roles = tx.roles();
+        if (roles != null) {
+            for (String role : roles) {
+                total += estimateStringBytes(role);
+            }
+        }
+        return (int) Math.min(Integer.MAX_VALUE, total);
+    }
+
+    private static long estimateStringBytes(String s) {
+        return s == null ? 0L : s.length() * 2L;
+    }
+
+    private static long estimateMapBytes(Map<String, String> map) {
+        if (map == null || map.isEmpty()) {
+            return 0L;
+        }
+        long total = 0L;
+        for (Map.Entry<String, String> entry : map.entrySet()) {
+            total += estimateStringBytes(entry.getKey());
+            total += estimateStringBytes(entry.getValue());
+        }
+        return total;
     }
 
     public static AgentBuilder buildAgentBuilder() {
