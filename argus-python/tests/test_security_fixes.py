@@ -146,3 +146,239 @@ async def test_minimal_mode_redacts_literal_path_and_uses_keyed_pseudonym():
         await client.get("/users/secret-token-123")
     ev = sensor.buffer.drain_to(1)[0]
     assert ev.path == "/users/{user_id}"
+
+
+def test_python_inspector_handles_bom_duplicate_keys_top_level_string_truncation_and_parse_errors():
+    escaped_stripe = "\\u0073k_live_dummy_test_sample_token_998124"
+
+    # Leading UTF-8 BOM
+    bom_bytes = ("\ufeff" + '{"k":"' + escaped_stripe + '"}').encode("utf-8")
+    bom_report = PayloadInspector().inspect(bom_bytes)
+    assert bom_report.has_leaks is True
+    assert bom_report.inferred_schema.get("type") == "object"
+
+    # Duplicate JSON keys hiding escaped secret in earlier value
+    dup_payload = '{"a":"' + escaped_stripe + '","a":"safe"}'
+    dup_report = PayloadInspector().inspect(dup_payload)
+    assert dup_report.has_leaks is True
+
+    # Top-level JSON string literal
+    str_report = PayloadInspector().inspect('"' + escaped_stripe + '"')
+    assert str_report.has_leaks is True
+
+    # More than 1024 benign strings before escaped secret sets inspection_truncated
+    many_strings = "[" + ",".join('"x"' for _ in range(1050)) + ',"' + escaped_stripe + '"]'
+    many_report = PayloadInspector().inspect(many_strings)
+    assert many_report.inspection_truncated is True
+
+    # Malformed JSON with backslash sets inspection_truncated
+    broken_report = PayloadInspector().inspect('{"a":"' + escaped_stripe + '"')
+    assert broken_report.inspection_truncated is True
+
+
+def test_schema_anyof_property_cap_key_redaction_and_drift_detection():
+    # Expanded key redaction
+    rk_key = "rk" + "_live_123456789012345678901234"
+    jwt_key = "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.sig"
+    schema = infer_json_schema('{"' + rk_key + '":1,"' + jwt_key + '":2,"123-45-6789":3}')
+    props = schema.get("properties", {})
+    assert rk_key not in props
+    assert jwt_key not in props
+    assert "123-45-6789" not in props
+    assert "<redacted_key>" in props
+
+    # anyOf bypass of property cap fixed
+    acc = SchemaAccumulator(max_total_properties=10)
+    acc.observe('"plain"')
+    for batch_idx in range(5):
+        keys = ", ".join(f'"k_{batch_idx}_{i}": 1' for i in range(4))
+        acc.observe("{" + keys + "}")
+    from argus_python.schema import _count_schema_properties
+    assert _count_schema_properties(acc.schema) <= 10
+
+    # anyOf bypass of contract drift detection fixed
+    state = CollectorState()
+    contract = {
+        "openapi": "3.1.0",
+        "paths": {
+            "/mix": {
+                "post": {
+                    "responses": {
+                        "200": {
+                            "content": {
+                                "application/json": {
+                                    "schema": {
+                                        "type": "object",
+                                        "properties": {"ok": {"type": "boolean"}},
+                                        "additionalProperties": False,
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+    }
+    state.set_contract(contract)
+    from argus_python.collector import TelemetryBatchIn
+    ev1 = TelemetryEvent.create(
+        http_method="POST", route_template="/mix", path="/mix", response_status=200,
+        duration_nanos=1000, response_payload=b'"hello"',
+    )
+    ev2 = TelemetryEvent.create(
+        http_method="POST", route_template="/mix", path="/mix", response_status=200,
+        duration_nanos=1000, response_payload=b'{"ok":true,"extraField":1}',
+    )
+    state.ingest_batch(TelemetryBatchIn(service="svc", events=[ev1.to_wire_dict(), ev2.to_wire_dict()]))
+    topo = state.build_topology()
+    ep = topo["endpoints"][0]
+    assert ep["has_drift"] is True
+
+
+def test_privacy_auto_key_telemetry_bound_and_auth_context_check():
+    # PrivacyPolicy(mask_principal=True) generates random pseudonym_key
+    p1 = PrivacyPolicy(mask_principal=True)
+    p2 = PrivacyPolicy(mask_principal=True)
+    assert p1.pseudonym_key is not None and len(p1.pseudonym_key) == 32
+    assert p1.pseudonym_key != p2.pseudonym_key
+
+    # TelemetryEvent.from_wire_dict bounds oversized base64 payload before full decode
+    import base64
+    from argus_python.telemetry import _decode_wire_payload, MAX_PAYLOAD_BYTES
+    huge_b64 = base64.b64encode(b"A" * (MAX_PAYLOAD_BYTES * 4)).decode("ascii")
+    decoded = _decode_wire_payload(huge_b64)
+    assert len(decoded) <= MAX_PAYLOAD_BYTES + 1
+
+    # _extract_auth_context skips unauthenticated user/scopes
+    from types import SimpleNamespace
+    from argus_python.middleware import _extract_auth_context
+    scope = {
+        "user": SimpleNamespace(is_authenticated=False, username="guest"),
+        "auth": SimpleNamespace(scopes=["public"]),
+    }
+    assert _extract_auth_context(scope) == ("", ())
+
+
+@pytest.mark.asyncio
+async def test_exporter_includes_producer_id_and_export_failed_events_total():
+    import json
+    from argus_python.buffer import TelemetryBuffer
+    from argus_python.exporter import LoopbackExporter
+
+    buf = TelemetryBuffer(capacity=16)
+    buf.offer(TelemetryEvent.create(http_method="GET", route_template="/a", path="/a", response_status=200, duration_nanos=1))
+    seen_batches: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_batches.append(json.loads(request.content.decode("utf-8")))
+        if len(seen_batches) == 1:
+            return httpx.Response(503)
+        return httpx.Response(200, json={"ingested": 1})
+
+    exp = LoopbackExporter(buf, batch_size=1, transport=httpx.MockTransport(handler))
+    assert await exp.flush_once() is False
+    buf.offer(TelemetryEvent.create(http_method="GET", route_template="/b", path="/b", response_status=200, duration_nanos=1))
+    assert await exp.flush_once() is True
+    assert len(seen_batches) == 2
+    assert seen_batches[1]["producer_id"].startswith("python-")
+    assert seen_batches[1]["export_failed_events_total"] == 1
+    await exp.stop()
+
+
+def test_gate_fails_closed_on_incomplete_kpis_and_blocks_bad_urls():
+    from argus_python import gate
+
+    clean_topo = {"kpis": {"shadow_endpoints": 0}, "endpoints": []}
+    assert gate.evaluate_gate(topology=clean_topo, alerts=[]) == 0
+    for kpi_key in (
+        "dropped_events_total",
+        "export_failed_events_total",
+        "incomplete_inspections_total",
+        "endpoint_table_drops_total",
+    ):
+        bad_topo = {"kpis": {"shadow_endpoints": 0, kpi_key: 1}, "endpoints": []}
+        assert gate.evaluate_gate(topology=bad_topo, alerts=[]) == 1
+
+    with pytest.raises(ValueError, match="scheme"):
+        gate.http_json("file:///etc/passwd")
+    with pytest.raises(ValueError, match="loopback"):
+        gate.http_json("https://example.com/v1/topology")
+
+
+def test_collector_cors_preflight_body_cap_nested_validation_ref_depth_and_malformed_event():
+    from argus_python.collector import MAX_CONTRACT_BODY_BYTES, MAX_ENDPOINTS
+
+    app = create_collector_app(auth_token="tok")
+    client = TestClient(app)
+    auth = {"Authorization": "Bearer tok"}
+
+    # CORS OPTIONS preflight not blocked by 401 when token auth is enabled
+    preflight = client.options(
+        "/v1/topology",
+        headers={
+            "Origin": "http://localhost:4000",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert preflight.status_code == 200
+
+    # Oversized contract rejected with 413
+    oversized = '{"paths":{},"pad":"' + ("x" * (MAX_CONTRACT_BODY_BYTES + 10)) + '"}'
+    resp_413 = client.post(
+        "/v1/contract",
+        content=oversized,
+        headers={**auth, "Content-Type": "application/json"},
+    )
+    assert resp_413.status_code == 413
+
+    # Malformed nested contract rejected with 422 (no 500 or poisoning)
+    bad_resp = client.post(
+        "/v1/contract",
+        json={"paths": {"/x": {"get": {"responses": "not-a-dict"}}}},
+        headers=auth,
+    )
+    assert bad_resp.status_code == 422
+
+    bad_req = client.post(
+        "/v1/contract",
+        json={"paths": {"/x": {"get": {"responses": {"200": {"content": {"application/json": {"schema": {"type": "object", "required": [123]}}}}}}}}},
+        headers=auth,
+    )
+    assert bad_req.status_code == 422
+
+    # Deep $ref chain does not raise RecursionError
+    schemas = {f"S{i}": {"$ref": f"#/components/schemas/S{i+1}"} for i in range(1200)}
+    schemas["S1200"] = {"type": "object"}
+    deep_contract = {
+        "paths": {"/deep": {"get": {"responses": {"200": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/S0"}}}}}}}},
+        "components": {"schemas": schemas},
+    }
+    deep_res = client.post("/v1/contract", json=deep_contract, headers=auth)
+    assert deep_res.status_code == 200
+
+    # Malformed event skipped without aborting valid sibling event
+    valid_ev = TelemetryEvent.create(
+        http_method="GET", route_template="/ok", path="/ok", response_status=200, duration_nanos=100,
+    ).to_wire_dict()
+    malformed_ev = {"http_method": "GET", "route_template": "/bad", "response_status": "not-an-int"}
+    ingest_res = client.post(
+        "/v1/telemetry",
+        json={"service": "svc", "events": [malformed_ev, valid_ev]},
+        headers=auth,
+    )
+    assert ingest_res.status_code == 200
+    assert ingest_res.json()["ingested"] == 1
+
+    # Endpoint table drop counter increments past MAX_ENDPOINTS
+    state = CollectorState()
+    from argus_python.collector import TelemetryBatchIn
+    for start in range(0, MAX_ENDPOINTS + 5, 500):
+        batch_evs = [
+            TelemetryEvent.create(
+                http_method="GET", route_template=f"/r/{i}", path=f"/r/{i}", response_status=200, duration_nanos=1,
+            ).to_wire_dict()
+            for i in range(start, min(start + 500, MAX_ENDPOINTS + 5))
+        ]
+        state.ingest_batch(TelemetryBatchIn(service="svc", events=batch_evs))
+    assert state.build_topology()["kpis"]["endpoint_table_drops_total"] == 5
