@@ -259,6 +259,8 @@ class PrivacyPolicy:
         for field in ("additional_sensitive_headers", "allowed_headers"):
             names = getattr(self, field)
             object.__setattr__(self, field, frozenset(name.strip().lower() for name in names))
+        if self.mask_principal and not self.pseudonym_key:
+            object.__setattr__(self, "pseudonym_key", os.urandom(32))
 
     @classmethod
     def standard(cls) -> "PrivacyPolicy":
