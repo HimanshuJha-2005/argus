@@ -82,6 +82,8 @@ def _extract_auth_context(scope: dict[str, Any]) -> tuple[str, tuple[str, ...]]:
     roles: tuple[str, ...] = ()
 
     if user is not None:
+        if getattr(user, "is_authenticated", None) is False:
+            return "", ()
         for attr in ("username", "id", "sub", "display_name"):
             val = getattr(user, attr, None)
             if val:
