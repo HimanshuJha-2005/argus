@@ -190,14 +190,17 @@ class TelemetryEvent:
         )
 
 
-def _decode_wire_payload(value: Any) -> bytes:
+def _decode_wire_payload(value: Any, max_bytes: int = MAX_PAYLOAD_BYTES) -> bytes:
     if value is None or value == "":
         return b""
     if isinstance(value, (bytes, bytearray, memoryview)):
-        return bytes(value)
+        return bytes(value[: max_bytes + 1])
     if isinstance(value, str):
+        max_b64_chars = ((max_bytes + 3) // 3) * 4 + 4
+        bounded = value[:max_b64_chars]
         try:
-            return base64.b64decode(value.encode("ascii"), validate=True)
+            decoded = base64.b64decode(bounded.encode("ascii"), validate=True)
+            return decoded[: max_bytes + 1]
         except Exception:
-            return value.encode("utf-8", errors="replace")
+            return bounded.encode("utf-8", errors="replace")[: max_bytes + 1]
     raise TypeError(f"Unsupported wire payload type: {type(value).__name__}")
