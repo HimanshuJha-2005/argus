@@ -156,10 +156,10 @@ python scripts/argus_ci_gate.py --contract path/to/openapi.json
 git clone https://github.com/HimanshuJha-2005/argus.git
 cd argus
 
-# Java engine, Byte Buddy Runtime Sensor & Spring Boot sample (16 tests)
+# Java engine, Byte Buddy Runtime Sensor & Spring Boot sample (19 tests)
 mvn test package
 
-# Python ASGI Runtime Sensor, scanners, Collector & CI gate (108 tests)
+# Python ASGI Runtime Sensor, scanners, Collector & CI gate (114 tests)
 .\argus-python\.venv\Scripts\python.exe -m pytest argus-python/tests
 
 # Frontend TypeScript check & Vite build
