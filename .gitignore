@@ -39,8 +39,12 @@ venv/
 
 # Node & Frontend Artifacts
 node_modules/
+.vite/
 dist/
 *.tsbuildinfo
+
+# Local pitch decks and generated exports
+output/
 
 # Local landing page design reviews and screenshots
 /argus-ui/.hallmark/
