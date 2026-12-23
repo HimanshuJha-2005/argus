@@ -21,6 +21,10 @@ Attaches inside Spring Boot (`-javaagent`) and FastAPI (ASGI) during testing, st
 ![FastAPI](https://img.shields.io/badge/FastAPI-ASGI%203.0-009688?style=flat-square)
 ![License](https://img.shields.io/badge/License-Apache%202.0-blue?style=flat-square)
 
+<br /><br />
+
+<img src="./docs/assets/argus-cli-catch.png" alt="Argus CLI detecting an active secret leak on GET /api/v1/internal/dump and failing CI with exit code 1" width="880" />
+
 </div>
 
 ---
@@ -105,33 +109,49 @@ flowchart LR
         Ingest["/v1/telemetry\nPII/Secret Scanner + OpenAPI 3.1"]
     end
 
-    subgraph Enforce["CI & Inspection"]
-        Gate["scripts/argus_ci_gate.py\nExit 1 on Leaks / Shadow / Drift"]
-        UI["argus-ui\nTopology, Alerts & Spec Diff"]
+    subgraph Enforce["CI & CLI"]
+        Gate["argus gate / argus_ci_gate.py\nExit 1 on Leaks / Shadow / Drift"]
+        Status["argus status\nLive Endpoints & Latency"]
     end
 
     JVM -- "Bounded 16,384 slots" --> Ingest
     PY -- "Bounded async batch" --> Ingest
     Ingest --> Gate
-    Ingest --> UI
+    Ingest --> Status
 ```
+
+<details>
+<summary>Standalone <code>argus-ui</code> package</summary>
+
+`argus-ui` contains the static React landing page and local `/quickstart` setup guide. It runs independently and never polls the `:4319` Collector.
+
+</details>
 
 ---
 
 ## Quickstart
 
-### 1. Attach to a Spring Boot Fat-JAR
-
-Start the loopback Collector, then launch any Spring Boot 3/4 JAR with `-javaagent`:
+### 1. Install the Unified CLI
 
 ```bash
-.\argus-python\.venv\Scripts\python.exe -m uvicorn argus_python.collector:app --host 127.0.0.1 --port 4319
-
-java -javaagent:argus-agent/target/argus-agent-0.1.0-SNAPSHOT.jar \
-     -jar your-spring-boot-app.jar
+pip install "argus-python[collector]"
 ```
 
-### 2. Wrap a FastAPI / ASGI App
+_(Sensor-only for FastAPI middleware without the local Collector: `pip install argus-python`.)_
+
+### 2. Run Against Spring Boot or FastAPI
+
+`argus run` starts the loopback Collector (`127.0.0.1:4319`) and attaches the Runtime Sensor in one step:
+
+```bash
+# Java 21 (Spring Boot 3 / 4 fat-JAR)
+argus run --jar path/to/your-app.jar --service orders-java
+
+# Python 3.11+ (FastAPI / ASGI 3.0)
+argus run --asgi app.main:app --service orders-python --port 8000
+```
+
+Or wrap an ASGI app directly in Python:
 
 ```python
 from argus_python import ArgusASGIMiddleware
@@ -143,30 +163,31 @@ app = ArgusASGIMiddleware(
 )
 ```
 
-### 3. Enforce in CI/CD
+### 3. Inspect & Enforce in CI/CD
 
 ```bash
-python scripts/argus_ci_gate.py --contract path/to/openapi.json
+argus status --service orders-python
+argus gate --service orders-python --contract path/to/openapi.json --min-severity HIGH
 ```
 
 <details>
-<summary><strong>Build & Run Full Test Suites + Local Demo</strong></summary>
+<summary><strong>Build from Source & Run Full Test Suites (133 Tests)</strong></summary>
 
 ```bash
 git clone https://github.com/HimanshuJha-2005/argus.git
 cd argus
 
+# Python CLI, ASGI Runtime Sensor, scanners & Collector (114 tests)
+python -m venv .venv
+source .venv/bin/activate   # PowerShell: .\.venv\Scripts\Activate.ps1
+pip install -e "./argus-python[dev]"
+python -m pytest argus-python/tests
+
 # Java engine, Byte Buddy Runtime Sensor & Spring Boot sample (19 tests)
 mvn test package
 
-# Python ASGI Runtime Sensor, scanners, Collector & CI gate (114 tests)
-.\argus-python\.venv\Scripts\python.exe -m pytest argus-python/tests
-
-# Frontend TypeScript check & Vite build
-cd argus-ui && npm install && npm run build
-
-# Launch Collector (:4319) + sample FastAPI (:8000) + UI (:4000)
-.\scripts\start-demo.ps1
+# Landing page build & browser E2E suite
+cd argus-ui && npm ci && npm run build && npm test
 ```
 
 </details>
@@ -187,17 +208,17 @@ Every number below is measured locally via reproducible scripts—never estimate
 - [`argus-core/`](./argus-core) — Lock-free ring buffer & `PayloadInspector` (Java 21)
 - [`argus-agent/`](./argus-agent) — Shaded ByteBuddy `-javaagent` & `LaunchedClassLoader` bridge
 - [`argus-sample/`](./argus-sample) — Spring Boot verification fat-JAR & integration tests
-- [`argus-python/`](./argus-python) — ASGI sensor, secret/PII scanners, OpenAPI synthesizer & `:4319` Collector
-- [`argus-ui/`](./argus-ui) — React landing page, sample Runtime Console screenshots and local setup guide (`/quickstart`)
-- [`scripts/`](./scripts) — CI gate (`argus_ci_gate.py`), benchmark runner, demo launcher
-- [`docs/`](./docs) — ADRs, wire specs, benchmarks, third-party experiment findings
+- [`argus-python/`](./argus-python) — Unified `argus` CLI, ASGI sensor, secret/PII scanners, OpenAPI synthesizer & `:4319` Collector
+- [`argus-ui/`](./argus-ui) — React Cobalt landing page, CLI verification examples, and local setup guide (`/quickstart`)
+- [`scripts/`](./scripts) — CI gate (`argus_ci_gate.py`), benchmark runner, local demo script
+- [`docs/`](./docs) — ADRs, wire specs, benchmarks, experiment reports, product & architecture notes (`MASTERPLAN.md`, `PRODUCT.md`)
 
 ---
 
 ## Founding Team
 
-- **Himanshu Jha** ([@HimanshuJha-2005](https://github.com/HimanshuJha-2005)) — Co-Founder & CTO (`argus-agent`, `argus-core`)
-- **Vansh** — Co-Founder & Head of Product/Data (`argus-python`, PII Entropy Engine, `argus-ui`)
-- **Koustav** — Co-Founder & Head of Growth (Documentation, Grants, DevRel)
+- **Himanshu Jha** ([@HimanshuJha-2005](https://github.com/HimanshuJha-2005)) — Co-Founder & CTO (`argus-agent`, `argus-core`, `argus` CLI)
+- **Vansh Mhatre** — Co-Founder & Head of Product/Data (`argus-python`, PII Entropy Engine, `argus-ui`)
+- **Koustav Naskar** — Co-Founder & Head of Growth (Documentation, Grants, DevRel)
 
 Contributions must follow [AGENTS.md](./AGENTS.md) and [GLOSSARY.md](./GLOSSARY.md).

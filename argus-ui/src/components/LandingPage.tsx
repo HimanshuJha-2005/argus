@@ -1,231 +1,637 @@
-import { flushSync } from 'react-dom'
-import { Quickstart } from './Quickstart'
-import { ConsolePreview } from './landing/ConsolePreview'
-import { ContractMotion } from './landing/ContractMotion'
 import { useEffect, useRef, useState } from 'react'
-import { Github, Menu, Moon, Sun, X, Terminal, ChevronDown } from 'lucide-react'
-import { ApproachComparison } from './landing/ApproachComparison'
-import { ArchitectureFlow, type CodeTab } from './landing/ArchitectureFlow'
-import { FaqSection } from './landing/FaqSection'
-import { InteractiveShowcase } from './landing/InteractiveShowcase'
+import { Quickstart } from './Quickstart'
+import { AsciiField } from './landing/AsciiField'
 import { CopyButton } from './landing/CopyButton'
 
-const github = 'https://github.com/HimanshuJha-2005/argus'
-const jar = '-jar service.jar'
-const java = 'java -javaagent:argus-agent.jar '
-const examples = {
-  java: java + jar,
-  python: 'from argus_python import ArgusASGIMiddleware\napp.add_middleware(ArgusASGIMiddleware, service_name="orders-service")',
-}
-const sections = [
-  ['platform', 'Platform'], ['comparison', 'Comparison'], ['architecture', 'Setup'],
-  ['workflows', 'Workflows'], ['benchmarks', 'Benchmarks'], ['faq', 'FAQ'],
+const GITHUB_URL = 'https://github.com/HimanshuJha-2005/argus'
+
+const JUMP_SECTIONS = [
+  { href: '#system-map', label: 'Runtime flow' },
+  { href: '#before-after', label: 'Schema mapping' },
+  { href: '#moments', label: 'Verified runs' },
+  { href: '#benchmarks', label: 'Benchmarks' },
+  { href: '#quickstart', label: 'Quickstart' },
 ]
 
-function SectionLinks() {
-  const [current, setCurrent] = useState('')
-  useEffect(() => {
-    const targets = sections.map(([id]) => document.getElementById(id)!)
-    function update() {
-      const line = window.innerHeight * .38
-      const section = targets.find(target => {
-        const rect = target.getBoundingClientRect()
-        return rect.top <= line && rect.bottom > line
-      })
-      setCurrent(section?.id ?? '')
-    }
-    update()
-    window.addEventListener('scroll', update, { passive: true })
-    window.addEventListener('resize', update)
-    return () => {
-      window.removeEventListener('scroll', update)
-      window.removeEventListener('resize', update)
-    }
-  }, [])
-  return sections.map(([id, name]) =>
-    <a key={id} href={'#' + id} aria-current={current === id ? 'location' : undefined}>{name}</a>)
-}
-
-const workflows = [
-  ['Check pull requests', 'Compare the OpenAPI 3.1 Contract from integration tests with the committed version to catch undocumented 500 responses before merge.', '+ 500  { error, code, retryable }'],
-  ['Find exposed secrets', 'Inspect masked findings for Stripe keys, AWS credentials, database URIs and personal information in responses.', 'stripeKey: sk_liv****8124'],
-  ['Trace Tool Callers', 'Use x-tool-caller and user-agent headers to see which Endpoints each Tool Caller exercises.', 'x-tool-caller: orders-assistant'],
-  ['Java and Python', 'Spring Boot and ASGI Runtime Sensors send the same 14-field Telemetry Event to one local Collector.', 'POST http://127.0.0.1:4319/v1/telemetry'],
-]
-const measurements = [
-  ['~45 µs', 'ASGI capture per request', 'The request path covers capture only. A background task exports the Telemetry Event separately.'],
-  ['43,803/s', 'OpenAPI 3.1 schema merges', 'The schema benchmark measured 1,000 observations. This rate describes schema processing, not HTTP throughput.'],
-  ['80,477', 'Requests in 10 minutes with zero drops', 'The 10-minute FastAPI run completed 80,477 workload requests with zero failures. The workload count excludes 126 warm-up and control requests.'],
-  ['124', 'Python and Java tests passed', 'The verification run passed 108 Python tests and 16 Java tests across the core, Runtime Sensor and Spring Boot sample.'],
+const MAP_STEPS = [
+  {
+    title: '1. Runtime Sensors',
+    detail: 'Capture Route Templates and 64 KB response bodies in-process.',
+  },
+  {
+    title: '2. Bounded Queue',
+    detail: 'Enqueue metadata in ~45 µs; drop excess via atomics.',
+  },
+  {
+    title: '3. Local Collector',
+    detail: 'Mask secrets in memory and merge OpenAPI 3.1 schemas.',
+  },
+  {
+    title: '4. CI Enforcement',
+    detail: 'Diff live paths and errors against your committed contract.',
+  },
 ]
 
-function WorkflowLayers({ selected }: { selected: number | null }) {
-  const [x, y] = [[0,0], [-56,0], [0,28], [-28,42]][selected ?? 0]
-  return <svg className="workflow-layers" viewBox="0 0 340 320" aria-hidden="true">
-    <defs>
-      <g id="sheet">
-        <path d="M30 90 170 160 310 90V100L170 170 30 100Z" fill="currentColor"/>
-        <path d="M30 90 170 20 310 90 170 160Z" fill="var(--surface)"/>
-        <path d="M170 160V170" stroke="var(--paper)"/>
-        {[1,2,3,4].map(i => <path key={i} stroke="var(--paper)" strokeWidth="1.5"
-          d={`M${30+i*28} ${90-i*14}l140 70 M${30+i*28} ${90+i*14}l140 -70`}/>)}
-      </g>
-    </defs>
-    <g className="lower-sheet"><use href="#sheet" y="120"/></g>
-    <g className="middle-sheet"><use href="#sheet" y="72"/></g>
-    <g className="upper-sheet">
-      <use href="#sheet" y="24"/>
-      <path className="selected-field" style={{transform: `translate(${x}px, ${y}px)`}} fill="var(--delta-left)" stroke="var(--paper)" d="M198 100l28 -14 28 14 -28 14Z"/>
-    </g>
-  </svg>
-}
-
-function Actions() {
-  return <div className="actions">
-    <a className="primary" href="#architecture">Get started</a>
-    <a href={github} target="_blank" rel="noreferrer"><Github size={18}/>View on GitHub</a>
-  </div>
-}
+const MOMENTS = [
+  {
+    label: 'PetClinic 400',
+    file: 'spring-petclinic-rest-4.0.2.jar',
+    status: 'Exit code 1 (3 shadow, 1 drift)',
+    code: `$ argus gate --service petclinic --contract petclinic_openapi.json\n[ARGUS CI GATE] FAILED:\n  - 3 shadow endpoints: GET /actuator/health, GET /v3/api-docs, GET /**\n  - POST /api/owners HTTP 400: undeclared media type application/problem+json\n  - 56 PII findings masked locally (emails, phone numbers)`,
+  },
+  {
+    label: 'FastAPI 422',
+    file: 'fastapi-realworld-backend (ASGI 3.0)',
+    status: 'Exit code 1 (5 drift, 1 shadow)',
+    code: `$ argus gate --service conduit-fastapi --contract openapi.json\n[ARGUS CI GATE] FAILED:\n  - 5 endpoints with OpenAPI drift (undeclared 400/403/404 and custom 422 errors)\n  - 1 shadow endpoint detected: GET /_unmatched\n  - 10 secret/PII alerts masked (JWT eyJhbG****oSqo, email)`,
+  },
+  {
+    label: 'Secret masking',
+    file: 'PayloadInspector (in-memory scan)',
+    status: '0 raw bytes stored',
+    code: `CRITICAL  SECRET_LEAK  GET /api/v1/internal/dump  sk_liv****8124\nHIGH      SECRET_LEAK  POST /api/users/login      eyJhbG****oSqo\nMEDIUM    PII_LEAK     GET /api/owners            op***@company.dev\n\nBody cap: 64 KB (truncated bodies excluded from OpenAPI schema merge)`,
+  },
+  {
+    label: 'Burst saturation',
+    file: 'Uvicorn saturation run (128-slot buffer)',
+    status: '0 host HTTP errors',
+    code: `Scenario: 600 concurrent requests against intentionally tight 128-slot buffer\n  Observed:      653 requests\n  Enqueued:      179 batches\n  Atomic drops:  473 telemetry events\n  Host errors:   0 (app request threads never waited)`,
+  },
+]
 
 export function LandingPage({ guide = false }: { guide?: boolean }) {
-  const [dark, setDark] = useState(() => document.documentElement.dataset.theme === 'dark')
-  function toggleTheme() {
-    const theme = dark ? 'light' : 'dark'
-    function applyTheme() {
-      document.documentElement.dataset.theme = theme
-      document.documentElement.style.colorScheme = theme
-      setDark(theme === 'dark')
-    }
-    if (document.startViewTransition && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      // Include the repainted canvas and the new icon in the same snapshot.
-      document.startViewTransition(() => flushSync(applyTheme))
-    } else {
-      applyTheme()
-    }
-    try { localStorage.setItem('argus-theme', theme) } catch {
-      // The selected palette still applies for this visit.
-    }
-  }
+  const [heroRuntime, setHeroRuntime] = useState<'java' | 'python'>('java')
+  const [mapStep, setMapStep] = useState(0)
+  const [momentIdx, setMomentIdx] = useState(0)
+  const [qsRuntime, setQsRuntime] = useState<'java' | 'python'>('java')
+  const [qsShell, setQsShell] = useState<'unix' | 'ps'>('unix')
+  const [jumpQuery, setJumpQuery] = useState('')
+  const [jumpOpen, setJumpOpen] = useState(false)
+  const [elbowsDrawn, setElbowsDrawn] = useState(false)
 
-  const [workflow, setWorkflow] = useState<number | null>(null)
-  const [metric, setMetric] = useState(0)
-  const [open, setOpen] = useState(false)
-  const [tab, selectTab] = useState<CodeTab>('java')
-  const [language, setLanguage] = useState<keyof typeof examples>('java')
-  function setTab(next: CodeTab) {
-    if (next === 'java' || next === 'python') setLanguage(next)
-    selectTab(next)
-  }
-  const toggle = useRef<HTMLButtonElement>(null)
-  const header = useRef<HTMLElement>(null)
+  const jumpInputRef = useRef<HTMLInputElement>(null)
+  const jumpBoxRef = useRef<HTMLDivElement>(null)
+  const graphiteRef = useRef<HTMLDivElement>(null)
+
   useEffect(() => {
-    if (!open) return
-    function dismiss(event: Event) {
-      if (!header.current?.contains(event.target as Node)) setOpen(false)
-    }
-    const wide = matchMedia('(min-width: 1001px)')
-    const close = () => setOpen(false)
-    document.addEventListener('pointerdown', dismiss)
-    document.addEventListener('focusin', dismiss)
-    wide.addEventListener('change', close)
-    return () => {
-      document.removeEventListener('pointerdown', dismiss)
-      document.removeEventListener('focusin', dismiss)
-      wide.removeEventListener('change', close)
-    }
-  }, [open])
+    if (guide) return
+    document.title = 'Argus, In-Process Runtime API Security'
+  }, [guide])
 
-  return <div className="landing">
-    <a className="skip" href="#main">Skip to content</a>
-    <header ref={header} onKeyDown={event => {
-      if (open && event.key === 'Escape') {
-        setOpen(false)
-        toggle.current?.focus()
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === '/' && document.activeElement !== jumpInputRef.current) {
+        const tag = (document.activeElement as HTMLElement | null)?.tagName
+        if (tag === 'INPUT' || tag === 'TEXTAREA') return
+        e.preventDefault()
+        jumpInputRef.current?.focus()
+      } else if (e.key === 'Escape') {
+        e.preventDefault()
+        setJumpOpen(false)
+        jumpInputRef.current?.blur()
       }
-    }}>
-      <div className="wrap bar">
-        <a href="/" className="brand">
-          <svg width="34" height="34" viewBox="0 0 34 34" fill="currentColor" aria-hidden="true">
-            <path d="M17 1 33 9 17 17 1 9Z M1 13 17 21 33 13V18L17 26 1 18Z M1 22 17 30 33 22V26L17 34 1 26Z"/>
-          </svg>Argus
-        </a>
-        <button className="menu" ref={toggle} aria-controls="links" aria-expanded={open} aria-label={open ? 'Close menu' : 'Open menu'} onClick={() => setOpen(!open)}>
-          {open ? <X/> : <Menu/>}
-        </button>
-        <nav aria-label="Main" id="links" className={open ? 'expanded' : ''} onClick={() => setOpen(false)}>
-          {guide ? <><a href="/">Overview</a><a href="#install">Install</a><a href="#run">Run</a><a href="#verify">Verify</a></> : <SectionLinks/>}
-        </nav>
-        <div className="header-tools">
-          <a className="repo" href={github} target="_blank" rel="noreferrer"><Github size={18}/>GitHub</a>
-          <button className="theme-toggle" aria-label="Dark mode" aria-pressed={dark}
-            title={dark ? 'Switch to light mode' : 'Switch to dark mode'} onClick={toggleTheme}>
-            {dark ? <Sun size={19} aria-hidden="true"/> : <Moon size={18} aria-hidden="true"/>}
-          </button>
+    }
+    function onDocClick(e: MouseEvent) {
+      if (!jumpBoxRef.current?.contains(e.target as Node)) setJumpOpen(false)
+    }
+    document.addEventListener('keydown', onKeyDown)
+    document.addEventListener('click', onDocClick)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('click', onDocClick)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (guide || !graphiteRef.current) return
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) setElbowsDrawn(true)
+      },
+      { threshold: 0.25 },
+    )
+    observer.observe(graphiteRef.current)
+    return () => observer.disconnect()
+  }, [guide])
+
+  const heroCommand =
+    heroRuntime === 'java'
+      ? 'argus run --jar app.jar --contract openapi.json'
+      : 'argus run --asgi app.main:app --contract openapi.json'
+
+  const activateCmd = qsShell === 'ps' ? '.\\.venv\\Scripts\\Activate.ps1' : 'source .venv/bin/activate'
+  const sep = qsShell === 'ps' ? '; ' : ' && '
+  const mvnLine = qsRuntime === 'java' ? '\nmvn package -DskipTests' : ''
+  const runLine =
+    qsRuntime === 'java'
+      ? 'argus run --jar argus-sample/target/argus-sample-0.1.0-SNAPSHOT.jar --service sample-java'
+      : 'argus run --asgi examples.sample_fastapi:app --service sample-py --port 8000'
+  const serviceName = qsRuntime === 'java' ? 'sample-java' : 'sample-py'
+  const qsCommands = `python -m venv .venv\n${activateCmd}\npip install -e "./argus-python[collector]"${mvnLine}\n\n${runLine}\n\nargus status --service ${serviceName}${sep}argus gate --service ${serviceName} --min-severity HIGH`
+
+  const filteredSections = JUMP_SECTIONS.filter((item) =>
+    item.label.toLowerCase().includes(jumpQuery.trim().toLowerCase()),
+  )
+  const activeMoment = MOMENTS[momentIdx]
+
+  return (
+    <>
+      <a className="skip" href="#main">
+        Skip to content
+      </a>
+
+      <header className="site-header">
+        <div className="container nav-inner">
+          <a href={guide ? '/' : '#top'} className="brand" aria-label="Argus home">
+            <svg width="22" height="22" viewBox="0 0 34 34" fill="currentColor" aria-hidden="true">
+              <path d="M17 1 33 9 17 17 1 9Z M1 13 17 21 33 13V18L17 26 1 18Z M1 22 17 30 33 22V26L17 34 1 26Z" />
+            </svg>
+            Argus
+          </a>
+
+          {!guide && (
+            <div className="jump-box" ref={jumpBoxRef}>
+              <label className="visually-hidden" htmlFor="jump-input">
+                Jump to section
+              </label>
+              <input
+                ref={jumpInputRef}
+                className="jump-input"
+                id="jump-input"
+                type="search"
+                placeholder="Jump to a section"
+                autoComplete="off"
+                value={jumpQuery}
+                onFocus={() => setJumpOpen(true)}
+                onChange={(e) => {
+                  setJumpQuery(e.target.value)
+                  setJumpOpen(true)
+                }}
+              />
+              <span className="jump-kbd" aria-hidden="true">
+                /
+              </span>
+              {jumpOpen && (
+                <div className="jump-menu">
+                  {filteredSections.map((item) => (
+                    <a key={item.href} href={item.href} onClick={() => setJumpOpen(false)}>
+                      {item.label}
+                    </a>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          <nav className="nav-links" aria-label="Main">
+            {guide ? (
+              <>
+                <a href="/">Overview</a>
+                <a href="#install">Install</a>
+                <a href="#run">Run</a>
+                <a href="#verify">Verify</a>
+              </>
+            ) : (
+              <>
+                <a href="#system-map">Flow</a>
+                <a href="#before-after">Mapping</a>
+                <a href="#benchmarks">Benchmarks</a>
+              </>
+            )}
+          </nav>
+
+          <a className="key key--sm" href={GITHUB_URL} target="_blank" rel="noreferrer">
+            GitHub
+          </a>
         </div>
-      </div>
-    </header>
-    {guide ? <Quickstart/> : <main id="main" tabIndex={-1}>
-      <div className="wrap hero">
-        <div className="intro">
-          <h1>See what your APIs actually ship.</h1>
-          <p>Find exposed secrets, Shadow Endpoints and Contract Drift in local tests.</p>
-          <Actions/>
-        </div>
-        <ContractMotion dark={dark}/>
-        <div className="command">
-          <div className="languages" role="group" aria-label="Code examples">
-            <button aria-label="Java example" aria-pressed={language === 'java'} onClick={() => setTab('java')}>Java</button>
-            <button aria-label="Python example" aria-pressed={language === 'python'} onClick={() => setTab('python')}>Python</button>
+      </header>
+
+      {guide ? (
+        <Quickstart />
+      ) : (
+        <main id="main" tabIndex={-1}>
+          <section className="hero-band" id="top">
+            <AsciiField />
+            <div className="container hero-grid">
+              <div className="hero-content">
+                <h1>See what your APIs actually ship</h1>
+                <p className="lead">
+                  In-process sensors catch leaked secrets, Shadow Endpoints, and OpenAPI drift locally.
+                </p>
+                <div className="hero-actions">
+                  <a className="key key--primary" href="#quickstart">
+                    Run locally
+                  </a>
+                  <a className="key" href="#before-after">
+                    Inspect diff
+                  </a>
+                </div>
+                <div className="cli-chip">
+                  <div className="cli-runtime-tray" role="group" aria-label="Select runtime">
+                    <button
+                      type="button"
+                      aria-pressed={heroRuntime === 'java'}
+                      onClick={() => setHeroRuntime('java')}
+                    >
+                      Java
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={heroRuntime === 'python'}
+                      onClick={() => setHeroRuntime('python')}
+                    >
+                      Python
+                    </button>
+                  </div>
+                  <code id="hero-cli">{heroCommand}</code>
+                  <CopyButton label="Copy CLI command" value={heroCommand} />
+                </div>
+              </div>
+
+              <div className="cut hero-telemetry" aria-label="Sample runtime observations">
+                <div className="hero-telemetry-row">
+                  <span className="hero-telemetry-path">GET /api/owners</span>
+                  <span className="hero-status-ok">200 OK (PII masked)</span>
+                </div>
+                <div className="hero-telemetry-row">
+                  <span className="hero-telemetry-path">POST /api/owners</span>
+                  <span className="hero-status-bad">400 problem+json drift</span>
+                </div>
+                <div className="hero-telemetry-row">
+                  <span className="hero-telemetry-path">GET /actuator/health</span>
+                  <span className="hero-status-bad">Shadow endpoint</span>
+                </div>
+                <div className="hero-telemetry-row">
+                  <span className="hero-telemetry-path">GET /api/v1/internal/dump</span>
+                  <span className="hero-status-bad">sk_liv****8124 exit 1</span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section className="band band--tinted" id="system-map">
+            <div className="container">
+              <div className="head-split">
+                <h2>Inside your process, out to loopback</h2>
+                <p className="lead">
+                  Telemetry events enter a bounded ring buffer and never leave localhost.
+                </p>
+              </div>
+
+              <div className="cut map-shell">
+                <div className="map-svg-wrap">
+                  <svg
+                    className="map-svg"
+                    viewBox="0 0 1120 260"
+                    role="img"
+                    aria-label="Argus runtime telemetry flow from Java and Python sensors through the 16,384-slot ring buffer to the local Collector and CI gate"
+                  >
+                    <path className="map-edge" d="M 220 75 C 275 75, 285 130, 340 130" />
+                    <path className="map-edge" d="M 220 185 C 275 185, 285 130, 340 130" />
+                    <path className="map-edge" d="M 550 130 L 630 130" />
+                    <path className="map-edge" d="M 840 130 L 900 130" />
+
+                    <circle className="map-pulse" cx="280" cy="102" r="4">
+                      <animate attributeName="cx" values="220;340" dur="1.8s" repeatCount="indefinite" />
+                      <animate attributeName="cy" values="75;130" dur="1.8s" repeatCount="indefinite" />
+                    </circle>
+                    <circle className="map-pulse" cx="590" cy="130" r="4">
+                      <animate attributeName="cx" values="550;630" dur="1.4s" repeatCount="indefinite" />
+                    </circle>
+
+                    <g
+                      className={`map-node ${mapStep === 0 ? 'active' : ''}`}
+                      onClick={() => setMapStep(0)}
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          setMapStep(0)
+                        }
+                      }}
+                    >
+                      <rect x="20" y="35" width="200" height="76" rx="8" />
+                      <text className="node-title" x="36" y="65">
+                        Java 21 agent
+                      </text>
+                      <text className="node-sub" x="36" y="88">
+                        io.argus.agent.shadow.*
+                      </text>
+                    </g>
+
+                    <g
+                      className={`map-node ${mapStep === 0 ? 'active' : ''}`}
+                      onClick={() => setMapStep(0)}
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          setMapStep(0)
+                        }
+                      }}
+                    >
+                      <rect x="20" y="145" width="200" height="76" rx="8" />
+                      <text className="node-title" x="36" y="175">
+                        Python ASGI
+                      </text>
+                      <text className="node-sub" x="36" y="198">
+                        ArgusASGIMiddleware
+                      </text>
+                    </g>
+
+                    <g
+                      className={`map-node ${mapStep === 1 ? 'active' : ''}`}
+                      onClick={() => setMapStep(1)}
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          setMapStep(1)
+                        }
+                      }}
+                    >
+                      <rect x="340" y="92" width="210" height="76" rx="8" />
+                      <text className="node-title" x="356" y="122">
+                        Ring Buffer
+                      </text>
+                      <text className="node-sub" x="356" y="145">
+                        16,384 slots, 0 blocks
+                      </text>
+                    </g>
+
+                    <g
+                      className={`map-node ${mapStep === 2 ? 'active' : ''}`}
+                      onClick={() => setMapStep(2)}
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          setMapStep(2)
+                        }
+                      }}
+                    >
+                      <rect x="630" y="92" width="210" height="76" rx="8" />
+                      <text className="node-title" x="646" y="122">
+                        Local Collector
+                      </text>
+                      <text className="node-sub" x="646" y="145">
+                        localhost:4319 (masked)
+                      </text>
+                    </g>
+
+                    <g
+                      className={`map-node ${mapStep === 3 ? 'active' : ''}`}
+                      onClick={() => setMapStep(3)}
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          setMapStep(3)
+                        }
+                      }}
+                    >
+                      <rect x="900" y="92" width="200" height="76" rx="8" />
+                      <text className="node-title" x="916" y="122">
+                        CI Gate
+                      </text>
+                      <text className="node-sub" x="916" y="145">
+                        argus gate (exit 1)
+                      </text>
+                    </g>
+                  </svg>
+                </div>
+
+                <div className="map-legend">
+                  {MAP_STEPS.map((step, i) => (
+                    <div key={step.title} className={mapStep === i ? 'active' : ''}>
+                      <strong>{step.title}</strong>
+                      <span>{step.detail}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section className="band" id="before-after">
+            <div className="container">
+              <div className="head-split">
+                <h2>Before and after runtime observation</h2>
+                <p className="lead">
+                  Static specs document controller annotations. Runtime sensors capture what exception handlers actually emit.
+                </p>
+              </div>
+
+              <div ref={graphiteRef} className={`graphite ${elbowsDrawn ? 'drawn' : ''}`}>
+                <div className="graphite-head">
+                  <span>Static OpenAPI vs. Observed Telemetry</span>
+                  <strong>fastapi-realworld-backend (POST /api/users/login)</strong>
+                </div>
+                <div className="mapping-grid">
+                  <pre className="mapping-col">{`{
+  "paths": {
+    "/api/users/login": {
+      "post": {
+        "200": { "token": "string" },
+        "422": { "detail": "ValidationError[]" }
+      }
+    }
+  }
+  /* /_unmatched absent from spec */
+}`}</pre>
+                  <svg className="mapping-elbows" viewBox="0 0 88 260" aria-hidden="true">
+                    <path className="elbow-line" d="M 0 112 C 36 112, 52 112, 88 112" />
+                    <path className="elbow-line" d="M 0 138 C 36 138, 52 138, 88 138" />
+                    <path className="elbow-line" d="M 0 212 C 36 212, 52 212, 88 212" />
+                  </svg>
+                  <pre className="mapping-col">{`{
+  "paths": {
+    "/api/users/login": {
+      "post": {\n`}
+                    <span className="map-row map-row--ok">{'        "200": { "token": "eyJhbG****oSqo" }'}</span>
+                    <span className="map-row map-row--err">{'+       "422": { "status", "type", "errors" }'}</span>
+                    {`      }
+    }
+  }\n`}
+                    <span className="map-row map-row--err">{'+ "GET /_unmatched": Shadow endpoint (exit 1)'}</span>
+                    {'}'}
+                  </pre>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section className="band band--tinted" id="moments">
+            <div className="container">
+              <div className="head-split">
+                <h2>Four verified failure modes</h2>
+                <p className="lead">
+                  Tested against unmodified spring-petclinic-rest and fastapi-realworld-backend repositories.
+                </p>
+              </div>
+
+              <div className="tray" role="tablist" aria-label="Verified Argus findings">
+                {MOMENTS.map((item, idx) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    role="tab"
+                    aria-selected={momentIdx === idx}
+                    onClick={() => setMomentIdx(idx)}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="graphite">
+                <div className="graphite-head">
+                  <span>{activeMoment.file}</span>
+                  <strong>{activeMoment.status}</strong>
+                </div>
+                <pre className="moment-code">{activeMoment.code}</pre>
+              </div>
+            </div>
+          </section>
+
+          <section className="band" id="benchmarks">
+            <div className="container">
+              <div className="head-split">
+                <h2>Measured overhead and platforms</h2>
+                <p className="lead">
+                  Local Java 21 and Python 3.11+ ASGI runs.
+                </p>
+              </div>
+
+              <table className="api-table">
+                <thead>
+                  <tr>
+                    <th>Workload</th>
+                    <th>Baseline</th>
+                    <th>With Argus</th>
+                    <th>Measured delta</th>
+                    <th>Drops</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr className="wash">
+                    <td data-label="Workload">Spring Boot 3.4.5 (-javaagent)</td>
+                    <td data-label="Baseline" className="mono">19.433 ms p50</td>
+                    <td data-label="With Argus" className="mono">19.632 ms p50</td>
+                    <td data-label="Measured delta" className="accent-val">+0.199 ms p50 (+0.994 ms p99)</td>
+                    <td data-label="Drops" className="mono">0</td>
+                  </tr>
+                  <tr>
+                    <td data-label="Workload">FastAPI ASGI capture path</td>
+                    <td data-label="Baseline" className="mono">N/A</td>
+                    <td data-label="With Argus" className="mono">45.569 µs</td>
+                    <td data-label="Measured delta" className="accent-val">Enqueue only (async export)</td>
+                    <td data-label="Drops" className="mono">0</td>
+                  </tr>
+                  <tr>
+                    <td data-label="Workload">10-minute sustained load</td>
+                    <td data-label="Baseline" className="mono">0 errors</td>
+                    <td data-label="With Argus" className="mono">80,477 reqs</td>
+                    <td data-label="Measured delta" className="accent-val">0 failed HTTP responses</td>
+                    <td data-label="Drops" className="mono">0</td>
+                  </tr>
+                  <tr>
+                    <td data-label="Workload">128-slot stress burst</td>
+                    <td data-label="Baseline" className="mono">N/A</td>
+                    <td data-label="With Argus" className="mono">600 concurrent</td>
+                    <td data-label="Measured delta" className="accent-val">0 host blocks</td>
+                    <td data-label="Drops" className="mono">473 atomic</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section className="band band--tinted" id="quickstart">
+            <div className="container close-grid">
+              <div className="close-copy">
+                <h2>Run locally in two minutes</h2>
+                <p>One CLI attaches Java 21 and Python ASGI sensors locally.</p>
+
+                <div className="close-switches">
+                  <div className="tray" role="group" aria-label="Runtime">
+                    <button
+                      type="button"
+                      aria-pressed={qsRuntime === 'java'}
+                      onClick={() => setQsRuntime('java')}
+                    >
+                      Java 21
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={qsRuntime === 'python'}
+                      onClick={() => setQsRuntime('python')}
+                    >
+                      Python
+                    </button>
+                  </div>
+                  <div className="tray" role="group" aria-label="Shell">
+                    <button
+                      type="button"
+                      aria-pressed={qsShell === 'unix'}
+                      onClick={() => setQsShell('unix')}
+                    >
+                      macOS / Linux
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={qsShell === 'ps'}
+                      onClick={() => setQsShell('ps')}
+                    >
+                      PowerShell
+                    </button>
+                  </div>
+                </div>
+
+                <div className="close-actions">
+                  <a className="key key--primary" href={GITHUB_URL} target="_blank" rel="noreferrer">
+                    Clone on GitHub
+                  </a>
+                  <CopyButton label="Copy Quickstart commands" text="Copy commands" value={qsCommands} />
+                </div>
+              </div>
+
+              <div className="graphite close-screen">
+                <div className="graphite-head">
+                  <span>Terminal</span>
+                  <strong>133 tests passing</strong>
+                </div>
+                <pre className="close-pre">{qsCommands}</pre>
+              </div>
+            </div>
+          </section>
+        </main>
+      )}
+
+      <footer className="colophon">
+        <div className="container colophon-inner">
+          <span>Argus, Apache 2.0. Himanshu Jha, Vansh Mhatre, Koustav Naskar.</span>
+          <div className="colophon-links">
+            <a href="/quickstart">Quickstart</a>
+            <a href={GITHUB_URL} target="_blank" rel="noreferrer">
+              GitHub
+            </a>
+            <a href={GITHUB_URL + '/blob/main/docs/JAVA_BENCHMARKS.md'} target="_blank" rel="noreferrer">
+              Java
+            </a>
+            <a href={GITHUB_URL + '/blob/main/argus-python/docs/PYTHON_BENCHMARKS.md'} target="_blank" rel="noreferrer">
+              Python
+            </a>
+            <a
+              href={GITHUB_URL + '/blob/main/docs/RUNTIME_VS_STATIC_EXPERIMENTS.md'}
+              target="_blank"
+              rel="noreferrer"
+            >
+              Experiments
+            </a>
           </div>
-          <Terminal size={16} aria-hidden="true"/>
-          <code>{language === 'java'
-            ? <>{java}<span>{jar}</span></>
-            : examples.python}</code>
-          <a className="setup-link" href={`/quickstart?runtime=${language}`}>Setup guide</a>
-          <CopyButton key={language} label={language === 'java' ? 'Copy Java command' : 'Copy Python snippet'} value={examples[language]}/>
         </div>
-      </div>
-      <InteractiveShowcase/>
-      <ConsolePreview/>
-      <ApproachComparison/>
-      <ArchitectureFlow tab={tab} setTab={setTab}/>
-      <section id="workflows">
-        <div className="wrap split">
-          <div>
-            <h2>From staging to CI</h2>
-            <WorkflowLayers selected={workflow}/>
-          </div>
-          <ol>{workflows.map(([title, body, example], i) =>
-            <li key={title}>
-              <h3><button aria-expanded={workflow === i} onClick={() => setWorkflow(workflow === i ? null : i)}>
-                {title}<ChevronDown size={18} aria-hidden="true"/>
-              </button></h3>
-              <p>{body}</p>
-              {workflow === i && <div role="status" className="workflow-example">Example <code>{example}</code></div>}
-            </li>)}</ol>
-        </div>
-      </section>
-      <section id="benchmarks" className="dark">
-        <div className="wrap">
-          <h2>Local benchmarks</h2>
-          <p>Results from the 10-minute FastAPI benchmark and Java integration suite.</p>
-          <div className="stats" role="group" aria-label="Benchmark details">{measurements.map(([value, label], i) =>
-            <div key={value}><button aria-label={label} aria-description={value} aria-pressed={metric === i} onClick={() => setMetric(i)}>
-              <strong>{value}</strong>{label}
-            </button></div>)}</div>
-          <p className="metric-detail" role="status"><span key={metric}>{measurements[metric][2]}</span></p>
-          <p>In-process capture added less than 0.3 ms of p99 latency. Asynchronous JSON and base64 export over loopback used another 0.6 to 0.8 ms of CPU per request on trivial Endpoints.</p>
-          <a className="text-link" href={github + '/blob/main/argus-python/docs/PYTHON_BENCHMARKS.md'}>Read the benchmark methodology</a>
-        </div>
-      </section>
-      <FaqSection/>
-      <div className="wrap close"><h2>Try Argus on your service.</h2><Actions/></div>
-    </main>}
-    <footer><div className="wrap">
-      <strong>Argus</strong><a href="/quickstart">Quickstart</a>
-      <a href="/#platform">Platform</a><a href="/#comparison">Comparison</a><a href="/#workflows">CI and staging</a>
-      <a href="/#architecture">Java and Python setup</a><a href="/#benchmarks">Benchmarks</a>
-      <a href="https://github.com/HimanshuJha-2005/argus">GitHub</a><a href="https://github.com/HimanshuJha-2005/argus/blob/main/GLOSSARY.md">Glossary</a><a href="/#faq">FAQ</a>
-    </div></footer>
-  </div>
+      </footer>
+    </>
+  )
 }

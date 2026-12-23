@@ -3,21 +3,26 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <script>
-      // Resolve the palette before the first paint, including when storage is blocked.
-      let theme
-      try { theme = localStorage.getItem('argus-theme') } catch {}
-      if (theme !== 'dark' && theme !== 'light') {
-        theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
-      }
-      document.documentElement.dataset.theme = theme
-      document.documentElement.style.colorScheme = theme
-    </script>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <title>Argus — Runtime API Security & Contract Sentinel</title>
+    <title>Argus, In-Process Runtime API Security</title>
+    <meta
+      name="description"
+      content="In-process Java and Python runtime sensors catch secret leaks, Shadow Endpoints, and OpenAPI 3.1 Contract Drift locally."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;600&family=IBM+Plex+Sans:wght@400;500&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
   </head>
-  <body class="antialiased">
-    <div id="root"><noscript>Argus inspects Java and Python traffic locally. <a href="https://github.com/HimanshuJha-2005/argus#quickstart">Read the quickstart</a>.</noscript></div>
+  <body>
+    <div id="root">
+      <noscript>
+        Argus inspects Java and Python traffic locally.
+        <a href="https://github.com/HimanshuJha-2005/argus#quickstart">Read the quickstart</a>.
+      </noscript>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

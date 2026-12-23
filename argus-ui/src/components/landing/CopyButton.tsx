@@ -1,22 +1,38 @@
 import { useEffect, useRef, useState } from 'react'
-import { Copy, Check } from 'lucide-react'
 
-export function CopyButton({ value, label }: { value: string, label: string }) {
+interface CopyButtonProps {
+  value: string
+  label: string
+  text?: string
+}
+
+export function CopyButton({ value, label, text = 'Copy' }: CopyButtonProps) {
   const [message, setMessage] = useState('')
   const timeout = useRef<number | undefined>(undefined)
+
   useEffect(() => () => window.clearTimeout(timeout.current), [])
+
   async function copy() {
     window.clearTimeout(timeout.current)
     try {
       await navigator.clipboard.writeText(value)
       setMessage('Copied')
     } catch {
-      setMessage('Copy failed. Select the code and copy it manually.')
+      setMessage('Copy failed. Select the code manually.')
     }
-    timeout.current = window.setTimeout(() => setMessage(''), 2000)
+    timeout.current = window.setTimeout(() => setMessage(''), 1800)
   }
-  return <button className="copy" onClick={copy} aria-label={label}>
-    {message === 'Copied' ? <Check size={16}/> : <Copy size={16}/>}
-    <span aria-live="polite">{message}</span>
-  </button>
+
+  return (
+    <span className="copy-wrap">
+      <button type="button" className="key key--sm" onClick={copy} aria-label={label}>
+        {message === 'Copied' ? 'Copied' : text}
+      </button>
+      {message && message !== 'Copied' && (
+        <span className="copy-feedback" role="status" aria-live="polite">
+          {message}
+        </span>
+      )}
+    </span>
+  )
 }

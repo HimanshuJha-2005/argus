@@ -13,7 +13,7 @@ Open [the local preview](http://127.0.0.1:4000/). The page uses built-in example
 
 Open [Python setup](http://127.0.0.1:4000/quickstart?runtime=python) or [Java setup](http://127.0.0.1:4000/quickstart?runtime=java). Vite serves both paths from the same app. A static preview server needs to return `index.html` for `/quickstart` on direct visits and reloads.
 
-The Runtime Console screenshots show the console from commit `64385c8` connected to a local Collector during six requests to three FastAPI sample Endpoints. The landing page loads local WebP files and does not poll a Collector.
+All code samples, runtime metrics, and OpenAPI diff examples are verified local CLI runs compiled into static UI state; the landing page does not poll a Collector.
 
 ## Verify changes
 
@@ -24,4 +24,4 @@ npm test
 
 The build writes to `dist/`. The browser tests start their own loopback server and use an installed copy of Chrome. Set `CHROME_PATH` to the browser executable if Chrome is in a nonstandard location.
 
-The tests cover theme persistence, motion and reduced motion, responsive navigation, interactive examples, and clipboard feedback. Neither command deploys the site.
+The tests verify the hero ASCII field (and `prefers-reduced-motion` pause), search jump menu, interactive SVG system map, Graphite schema mapping elbows, verified finding tabs, clipboard copy states, zero horizontal overflow across viewports (`320px` to `1920px`), and `/quickstart` query persistence. Neither command deploys the site.

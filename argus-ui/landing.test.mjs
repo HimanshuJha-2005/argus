@@ -2,190 +2,167 @@ import assert from 'node:assert/strict'
 import puppeteer from 'puppeteer-core'
 import { createServer } from 'vite'
 
+const VIEWPORTS = [
+  { width: 320, height: 700 },
+  { width: 375, height: 812 },
+  { width: 768, height: 900 },
+  { width: 1280, height: 800 },
+  { width: 1440, height: 900 },
+  { width: 1920, height: 1080 },
+]
+
 const server = await createServer({ server: { port: 0, strictPort: false, watch: null } })
 let browser
+
 try {
   await server.listen()
-  browser = await puppeteer.launch(process.env.CHROME_PATH
-    ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' })
+  browser = await puppeteer.launch(
+    process.env.CHROME_PATH
+      ? { executablePath: process.env.CHROME_PATH }
+      : { channel: 'chrome' },
+  )
+
   const page = await browser.newPage()
   const errors = []
-  page.on('pageerror', e => errors.push(e.message))
+  page.on('pageerror', (e) => errors.push(e.message))
+
   await page.evaluateOnNewDocument(() => {
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async value => {
-      if (window.denyCopy) throw Error('Denied')
-      window.copied = value
-    } } })
+    Object.defineProperty(navigator, 'clipboard', {
+      value: {
+        writeText: async (value) => {
+          if (window.denyCopy) throw Error('Denied')
+          window.copied = value
+        },
+      },
+    })
   })
-  await page.emulateMediaFeatures([{name: 'prefers-color-scheme', value: 'light'}])
-  await page.goto(server.resolvedUrls.local[0])
+
+  await page.setViewport({ width: 1440, height: 900 })
+  await page.goto(server.resolvedUrls.local[0], { waitUntil: 'networkidle0' })
   await page.waitForSelector('h1')
-  assert.doesNotMatch(await page.$eval('body', n => n.innerText), /simulation|normal traffic|secret leak/i)
-  assert.equal(await page.$('.hero figure'), null)
-  assert.doesNotMatch(await page.$eval('.hero', n => n.innerText), /Runtime Sensor|Collector/)
-  const frame = () => page.$eval('.hero canvas', canvas => canvas.toDataURL())
-  const firstFrame = await frame()
-  await page.waitForFunction(first => document.querySelector('.hero canvas').toDataURL() !== first, {timeout: 3000}, firstFrame)
-  await page.click('[aria-label="Pause animation"]')
-  const paused = await frame()
-  await new Promise(resolve => setTimeout(resolve, 200))
-  assert.equal(await frame(), paused)
-  const themeButton = 'button[aria-label="Dark mode"]'
-  const background = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor)
-  const light = await background()
-  const waitForTheme = async dark => {
-    await page.waitForSelector(themeButton + '[aria-pressed="' + dark + '"]', {timeout: 2000})
-    await page.waitForFunction(() => !document.documentElement.matches(':active-view-transition'), {timeout: 2000})
-  }
-  await page.focus(themeButton)
-  await page.keyboard.press('Space')
-  await page.waitForFunction(() => document.getAnimations().some(a =>
-    a.effect?.pseudoElement === '::view-transition-old(root)' && a.effect.getTiming().duration > 0
-  ), {timeout: 2000})
-  await waitForTheme(true)
-  const dark = await background()
-  assert.notEqual(dark, light)
-  assert.notEqual(await frame(), paused)
-  assert.ok(await page.$('[aria-label="Play animation"]'))
-  await page.click(themeButton)
-  await waitForTheme(false)
-  assert.equal(await frame(), paused)
-  await page.click('[aria-label="Show Contract Drift"]')
-  assert.notEqual(await frame(), paused)
-  assert.match(await page.$eval('.film', el => el.innerText), /undeclared 500/)
-  await page.focus('[aria-label="Animation position"]')
-  await page.keyboard.press('Home')
-  await page.keyboard.press('ArrowRight')
-  assert.equal(await page.$eval('.timeline', el => el.valueAsNumber), 1)
-  assert.match(await page.$eval('.timeline', el => el.getAttribute('aria-valuetext')), /1 second/)
-  assert.equal(await page.$eval('.transport [aria-pressed=true]', el => el.innerText), 'Contract')
-  assert.ok(await page.$('[aria-label="Play animation"]'))
-  await page.click('[aria-label="Play animation"]')
-  await page.click(themeButton)
-  await waitForTheme(true)
-  await page.reload()
-  await page.waitForSelector(themeButton)
-  assert.equal(await background(), dark)
-  assert.ok(await page.$('[aria-label="Pause animation"]'))
-  await page.emulateMediaFeatures([{name: 'prefers-reduced-motion', value: 'reduce'}])
-  await page.waitForSelector('[aria-label="Play animation"]')
-  await page.click(themeButton)
-  assert.equal(await background(), light)
-  assert.equal(await page.evaluate(() => document.documentElement.matches(':active-view-transition')), false)
-  await page.click(themeButton)
+
+  // 1. Copy & claim truthfulness invariants
+  assert.equal(await page.$eval('h1', (el) => el.innerText.trim()), 'See what your APIs actually ship')
+  assert.doesNotMatch(
+    await page.$eval('body', (el) => el.innerText),
+    /Runtime Console|Sign in|Log in|127\.0\.0\.1:4319/,
+  )
+
+  // 2. Hero ASCII canvas renders + stops cleanly under prefers-reduced-motion
+  const canvasFrame = () => page.$eval('canvas.hero-field', (c) => c.toDataURL())
+  const firstFrame = await canvasFrame()
+  await page.waitForFunction(
+    (prev) => document.querySelector('canvas.hero-field')?.toDataURL() !== prev,
+    { timeout: 3000 },
+    firstFrame,
+  )
+  await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }])
+  await new Promise((r) => setTimeout(r, 120))
+  const reducedFrame = await canvasFrame()
+  await new Promise((r) => setTimeout(r, 220))
+  assert.equal(await canvasFrame(), reducedFrame)
   await page.emulateMediaFeatures([])
-  await page.click('.hero [aria-label="Python example"]')
-  await page.click('.hero [aria-label="Copy Python snippet"]')
-  await page.waitForFunction(() => window.copied?.includes('ArgusASGIMiddleware'))
-  assert.equal(await page.$eval('#architecture .switches button[aria-pressed=true]', el => el.innerText), 'Python')
-  await page.locator('#architecture .switches button:last-child').click()
-  assert.match(await page.$eval('#architecture pre', el => el.innerText), /mkdir -p target\/argus/)
-  assert.equal(await page.$eval('.languages [aria-pressed=true]', el => el.innerText), 'Python')
-  await page.click('.hero [aria-label="Java example"]')
-  await page.click('.hero [aria-label="Copy Java command"]')
-  await page.waitForFunction(() => window.copied?.includes('-javaagent'))
-  for (const width of [320, 375, 768, 1280, 1440, 1920]) {
-    await page.setViewport({ width, height: 800 })
-    await page.evaluate(() => document.fonts.ready)
-    assert.equal(await page.evaluate(() => document.body.scrollWidth), width)
-    if (width === 375) {
-      await page.click(themeButton)
-      await waitForTheme(false)
-      assert.equal(await background(), light)
-      await page.click(themeButton)
-      await waitForTheme(true)
-      assert.ok(await page.$eval('.hero .copy', el => Math.min(el.offsetWidth, el.offsetHeight) >= 44))
-      await page.click('button[aria-label="Open menu"]')
-      await page.mouse.click(8, 520)
-      assert.equal(await page.$eval('nav', n => n.getBoundingClientRect().height), 0)
-      await page.focus('button[aria-label="Open menu"]')
-      await page.keyboard.press('Enter')
-      await page.keyboard.press('Escape')
-      assert.equal(await page.$eval('nav', n => n.getBoundingClientRect().height), 0)
-      await page.click('button[aria-label="Open menu"]')
-      await page.click('nav a[href="#platform"]')
-      assert.equal(await page.$eval('nav', n => n.getBoundingClientRect().height), 0)
-      await page.locator('::-p-aria(Network[role="button"])').setTimeout(2500).click()
-      assert.equal(await page.$eval('th.chosen', n => n.innerText), 'Network capture')
-    }
-    if (width === 1280) {
-      await page.click('#comparison thead th:last-child button')
-      assert.equal(await page.$eval('#comparison th.chosen', el => el.innerText), 'Network capture')
-      await page.evaluate(() => window.scrollTo(0, 0))
-      assert.ok(await page.$eval('.hero .command', n => n.getBoundingClientRect().bottom <= 800))
-    }
+
+  // 3. Hero Java / Python CLI toggle + clipboard success & denied error fallback
+  assert.equal(
+    await page.$eval('#hero-cli', (el) => el.innerText),
+    'argus run --jar app.jar --contract openapi.json',
+  )
+  await page.click('.cli-runtime-tray button:nth-child(2)')
+  assert.equal(
+    await page.$eval('#hero-cli', (el) => el.innerText),
+    'argus run --asgi app.main:app --contract openapi.json',
+  )
+  await page.click('button[aria-label="Copy CLI command"]')
+  await page.waitForFunction(() => window.copied === 'argus run --asgi app.main:app --contract openapi.json')
+  await page.waitForFunction(
+    () => document.querySelector('button[aria-label="Copy CLI command"]')?.textContent?.trim() === 'Copied',
+  )
+
+  await page.evaluate(() => {
+    window.denyCopy = true
+  })
+  await page.click('button[aria-label="Copy Quickstart commands"]')
+  await page.waitForSelector('#quickstart .copy-feedback')
+  assert.match(
+    await page.$eval('#quickstart .copy-feedback', (el) => el.innerText.trim()),
+    /Copy failed/,
+  )
+  await page.evaluate(() => {
+    window.denyCopy = false
+  })
+
+  // 4. Search-led "/" jump navigation
+  await page.click('h1')
+  await page.keyboard.press('/')
+  await page.waitForSelector('.jump-menu')
+  await page.keyboard.type('Bench')
+  const jumpMatches = await page.$$eval('.jump-menu a', (els) => els.map((e) => e.innerText.trim()))
+  assert.deepEqual(jumpMatches, ['Benchmarks'])
+  await page.keyboard.press('Escape')
+  assert.equal(await page.$('.jump-menu'), null)
+
+  // 5. Interactive SVG system map
+  await page.click('#system-map .map-node:nth-of-type(3)')
+  assert.match(
+    await page.$eval('#system-map .map-legend div.active', (el) => el.innerText),
+    /2\. Bounded Queue/,
+  )
+  await page.click('#system-map .map-node:nth-of-type(5)')
+  assert.match(
+    await page.$eval('#system-map .map-legend div.active', (el) => el.innerText),
+    /4\. CI Enforcement/,
+  )
+
+  // 6. Scroll reveal draws Graphite schema mapping elbows
+  await page.$eval('#before-after .graphite', (el) => el.scrollIntoView({ block: 'center' }))
+  await page.waitForSelector('#before-after .graphite.drawn', { timeout: 3000 })
+
+  // 7. Verified failure modes 4-tab switcher
+  const tabLabels = await page.$$eval('#moments [role="tab"]', (els) => els.map((e) => e.innerText.trim()))
+  assert.deepEqual(tabLabels, ['PetClinic 400', 'FastAPI 422', 'Secret masking', 'Burst saturation'])
+  await page.click('#moments [role="tab"]:nth-child(2)')
+  assert.match(await page.$eval('#moments .moment-code', (el) => el.innerText), /conduit-fastapi/)
+  await page.click('#moments [role="tab"]:nth-child(4)')
+  assert.match(await page.$eval('#moments .moment-code', (el) => el.innerText), /473 telemetry events/)
+
+  // 8. Benchmarks table values & inline Quickstart PowerShell ";" toggle
+  const benchText = await page.$eval('#benchmarks .api-table', (el) => el.innerText)
+  assert.match(benchText, /\+0\.199 ms p50/)
+  assert.match(benchText, /45\.569 µs/)
+  assert.match(benchText, /80,477 reqs/)
+  assert.match(await page.$eval('#quickstart .close-screen', (el) => el.innerText), /133 tests passing/)
+
+  await page.click('#quickstart [aria-label="Shell"] button:nth-child(2)')
+  const psSnippet = await page.$eval('#quickstart .close-pre', (el) => el.innerText)
+  assert.match(psSnippet, /Activate\.ps1/)
+  assert.match(psSnippet, /argus status --service sample-java; argus gate/)
+
+  // 9. Zero horizontal overflow across mobile, tablet, and desktop widths
+  for (const vp of VIEWPORTS) {
+    await page.setViewport(vp)
+    await new Promise((r) => setTimeout(r, 80))
+    const overflow = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      clientWidth: document.documentElement.clientWidth,
+    }))
+    assert.equal(overflow.scrollWidth, overflow.clientWidth, `Horizontal overflow at ${vp.width}px`)
   }
-  // Compare two points in the same viewport, independent of animation duration.
-  const scrollSample = (selector, viewportFraction, pseudo = null) =>
-    page.evaluate(async (selector, fraction, pseudo) => {
-      const element = document.querySelector(selector)
-      window.scrollBy(0, element.getBoundingClientRect().top - innerHeight * fraction)
-      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
-      return getComputedStyle(element, pseudo).transform
-    }, selector, viewportFraction, pseudo)
-  for (const width of [1280, 375]) {
-    await page.setViewport({width, height: 800})
-    for (const [target, pseudo] of [['.flow li:nth-child(2)', '::before'], ['#workflows svg > g:last-child', null]]) {
-      const start = await scrollSample(target, .92, pseudo)
-      await scrollSample(target, .32, pseudo)
-      await page.waitForFunction((selector, pseudo, initial) =>
-        getComputedStyle(document.querySelector(selector), pseudo).transform !== initial,
-        {timeout: 3000}, target, pseudo, start)
-    }
-    await page.emulateMediaFeatures([{name: 'prefers-reduced-motion', value: 'reduce'}])
-    const still = await scrollSample('#workflows svg > g:last-child', .9)
-    assert.equal(await scrollSample('#workflows svg > g:last-child', .32), still)
-    assert.equal(await page.$$eval('main > section', sections =>
-      sections.flatMap(section => section.getAnimations({subtree: true})).length), 0)
-    await page.emulateMediaFeatures([])
-  }
-  const click = async label => page.locator('::-p-aria(' + label + '[role="button"])').setTimeout(2500).click()
-  await click('Inspect email address')
-  assert.match(await page.$eval('#platform mark', el => el.innerText), /opsEmail/)
-  assert.match(await page.$eval('#platform [role=status]', el => el.innerText), /domain/)
-  await click('Ring Buffer')
-  assert.equal(await page.$('#platform input[type=range]'), null)
-  assert.match(await page.$eval('#platform', el => el.innerText), /16,384/)
-  await click('Ring Buffer stage')
-  assert.match(await page.$eval('#architecture [role=status]', el => el.innerText), /16,384/)
-  await click('Python')
-  await click('Copy snippet')
-  await page.waitForFunction(() => window.copied?.includes('ArgusASGIMiddleware'))
-  await page.evaluate(() => { window.denyCopy = true })
-  await click('Copy Collector command')
-  await page.waitForFunction(() => document.body.innerText.includes('Copy failed'))
-  await click('Find exposed secrets')
-  assert.match(await page.$eval('#workflows [role=status]', el => el.innerText), /sk_liv/)
-  await click('OpenAPI 3.1 schema merges')
-  assert.match(await page.$eval('#benchmarks [role=status]', el => el.innerText), /1,000/)
-  await page.waitForSelector('nav a[href="#benchmarks"][aria-current="location"]', {timeout: 2000})
-  assert.equal(await page.$eval('header', el => el.getBoundingClientRect().top), 0)
-  await Promise.all([page.waitForNavigation(), page.click('header .brand')])
-  await page.waitForSelector('h1')
-  assert.equal(await page.$eval('h1', el => el.innerText), 'See what your APIs actually ship.')
-  assert.equal(await page.$eval('link[rel=icon]', el => el.getAttribute('href')), '/favicon.svg')
-  assert.match(await page.$eval('#benchmarks', el => el.innerText), /124/)
-  await click('FastAPI')
-  assert.match(await page.$eval('#console pre', el => el.innerText), /conduit-fastapi/)
-  await click('Spring Boot')
-  assert.match(await page.$eval('#console pre', el => el.innerText), /petclinic/)
-  await page.click('.hero [aria-label="Python example"]')
-  await Promise.all([page.waitForNavigation(), page.click('.setup-link')])
-  await page.waitForSelector('main.quickstart')
-  assert.match(await page.$eval('main', el => el.innerText), /examples.sample_fastapi/)
-  await click('Java')
-  await page.waitForFunction(() => document.body.innerText.includes('argus-sample-0.1.0-SNAPSHOT.jar'))
-  await click('Copy service command')
-  await page.waitForFunction(() => window.copied?.includes('-javaagent:'))
-  for (const width of [320, 375, 768, 1280]) {
-    await page.setViewport({width, height: 800})
-    assert.equal(await page.evaluate(() => document.body.scrollWidth), width)
-    assert.ok(await page.$$eval('main pre', nodes => nodes.every(n => n.scrollWidth <= n.clientWidth + 1)))
-  }
-  await page.reload()
-  await page.waitForSelector('main.quickstart')
-  assert.equal(await page.$eval('button[aria-pressed=true][data-runtime]', el => el.innerText), 'Java')
+
+  // 10. Dedicated /quickstart guide route & query persistence
+  await page.setViewport({ width: 1280, height: 800 })
+  await page.goto(server.resolvedUrls.local[0] + 'quickstart?runtime=python', { waitUntil: 'networkidle0' })
+  await page.waitForSelector('main.quickstart-main')
+  assert.match(await page.$eval('main.quickstart-main pre', (el) => el.innerText), /python -m venv \.venv/)
+  await page.click('button[data-runtime="java"]')
+  await page.waitForFunction(() => window.location.search === '?runtime=java')
+  await page.reload({ waitUntil: 'networkidle0' })
+  assert.equal(await page.$eval('button[data-runtime="java"]', (el) => el.getAttribute('aria-pressed')), 'true')
+  assert.match(await page.$eval('main.quickstart-main', (el) => el.innerText), /\/api\/v1\/orders\/\{orderId\}/)
+
   assert.deepEqual(errors, [])
+  console.log('ALL_COBALT_E2E_PASSED')
 } finally {
-  await Promise.all([browser?.close(), server.close()])
+  await browser?.close()
+  await server.close()
 }
