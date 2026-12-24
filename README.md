@@ -7,6 +7,7 @@
 Attaches inside Spring Boot (`-javaagent`) and FastAPI (ASGI) during testing, staging, and CI/CD—catching secret leaks, Shadow Endpoints, and runtime Contract Drift without network proxies or off-host payload shipping.
 
 <p>
+  <a href="https://runargus.dev">Website</a> &nbsp;·&nbsp;
   <a href="#why-runtime">Why Runtime</a> &nbsp;·&nbsp;
   <a href="#what-argus-catches">What It Catches</a> &nbsp;·&nbsp;
   <a href="#how-it-stays-safe-under-load">Load Safety</a> &nbsp;·&nbsp;
@@ -134,10 +135,10 @@ flowchart LR
 ### 1. Install the Unified CLI
 
 ```bash
-pip install "argus-python[collector]"
+pip install "runargus[collector]"
 ```
 
-_(Sensor-only for FastAPI middleware without the local Collector: `pip install argus-python`.)_
+_(Sensor-only for FastAPI middleware without the local Collector: `pip install runargus`.)_
 
 ### 2. Run Against Spring Boot or FastAPI
 
