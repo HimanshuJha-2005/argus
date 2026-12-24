@@ -135,10 +135,8 @@ flowchart LR
 ### 1. Install the Unified CLI
 
 ```bash
-pip install "runargus[collector]"
+pip install runargus
 ```
-
-_(Sensor-only for FastAPI middleware without the local Collector: `pip install runargus`.)_
 
 ### 2. Run Against Spring Boot or FastAPI
 

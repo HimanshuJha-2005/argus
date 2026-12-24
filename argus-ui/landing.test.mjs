@@ -38,7 +38,7 @@ try {
   })
 
   await page.setViewport({ width: 1440, height: 900 })
-  await page.goto(server.resolvedUrls.local[0], { waitUntil: 'networkidle0' })
+  await page.goto(server.resolvedUrls.local[0], { waitUntil: 'domcontentloaded' })
   await page.waitForSelector('h1')
 
   // 1. Copy & claim truthfulness invariants
@@ -151,12 +151,12 @@ try {
 
   // 10. Dedicated /quickstart guide route & query persistence
   await page.setViewport({ width: 1280, height: 800 })
-  await page.goto(server.resolvedUrls.local[0] + 'quickstart?runtime=python', { waitUntil: 'networkidle0' })
+  await page.goto(server.resolvedUrls.local[0] + 'quickstart?runtime=python', { waitUntil: 'domcontentloaded' })
   await page.waitForSelector('main.quickstart-main')
   assert.match(await page.$eval('main.quickstart-main pre', (el) => el.innerText), /python -m venv \.venv/)
   await page.click('button[data-runtime="java"]')
   await page.waitForFunction(() => window.location.search === '?runtime=java')
-  await page.reload({ waitUntil: 'networkidle0' })
+  await page.reload({ waitUntil: 'domcontentloaded' })
   assert.equal(await page.$eval('button[data-runtime="java"]', (el) => el.getAttribute('aria-pressed')), 'true')
   assert.match(await page.$eval('main.quickstart-main', (el) => el.innerText), /\/api\/v1\/orders\/\{orderId\}/)
 

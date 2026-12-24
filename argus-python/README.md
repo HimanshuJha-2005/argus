@@ -6,9 +6,6 @@ Local-first in-process ASGI 3.0 **Runtime Sensor**, PII/secret entropy scanners,
 
 ```bash
 # Unified CLI + local Collector + bundled Java Runtime Sensor
-pip install "runargus[collector]"
-
-# Sensor-only (FastAPI / ASGI middleware, minimal dependency: httpx)
 pip install runargus
 
 # From a local source checkout

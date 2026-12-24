@@ -33,7 +33,7 @@ export function Quickstart() {
   }
 
   const activateCmd = ps ? '.\\.venv\\Scripts\\Activate.ps1' : 'source .venv/bin/activate'
-  const installCmd = `python -m venv .venv\n${activateCmd}\npython -m pip install "runargus[collector]"${java ? '\nmvn package -DskipTests' : ''}`
+  const installCmd = `python -m venv .venv\n${activateCmd}\npython -m pip install runargus${java ? '\nmvn package -DskipTests' : ''}`
   const runCmd = java
     ? 'argus run --jar argus-sample/target/argus-sample-0.1.0-SNAPSHOT.jar --service sample-java'
     : 'argus run --asgi examples.sample_fastapi:app --service sample-py --port 8000'

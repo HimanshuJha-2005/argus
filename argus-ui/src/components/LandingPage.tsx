@@ -127,7 +127,7 @@ export function LandingPage({ guide = false }: { guide?: boolean }) {
       ? 'argus run --jar argus-sample/target/argus-sample-0.1.0-SNAPSHOT.jar --service sample-java'
       : 'argus run --asgi examples.sample_fastapi:app --service sample-py --port 8000'
   const serviceName = qsRuntime === 'java' ? 'sample-java' : 'sample-py'
-  const qsCommands = `python -m venv .venv\n${activateCmd}\npip install "runargus[collector]"${mvnLine}\n\n${runLine}\n\nargus status --service ${serviceName}${sep}argus gate --service ${serviceName} --min-severity HIGH`
+  const qsCommands = `python -m venv .venv\n${activateCmd}\npip install runargus${mvnLine}\n\n${runLine}\n\nargus status --service ${serviceName}${sep}argus gate --service ${serviceName} --min-severity HIGH`
 
   const filteredSections = JUMP_SECTIONS.filter((item) =>
     item.label.toLowerCase().includes(jumpQuery.trim().toLowerCase()),
