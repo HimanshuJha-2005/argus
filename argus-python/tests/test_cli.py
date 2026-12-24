@@ -208,3 +208,21 @@ def test_cli_gate_supports_service_scope_reset_and_min_severity(monkeypatch):
     assert any(c == "POST http://127.0.0.1:4319/v1/reset" for c in calls)
     assert any("service=petclinic" in c and "/v1/topology" in c for c in calls)
     assert any("service=petclinic" in c and "/v1/alerts" in c for c in calls)
+
+
+def test_resolve_agent_jar_uses_bundled_asset(tmp_path: Path, monkeypatch):
+    from argus_python import cli
+
+    fake_pkg_dir = tmp_path / "site-packages" / "argus_python"
+    fake_assets = fake_pkg_dir / "assets"
+    fake_assets.mkdir(parents=True)
+    bundled_jar = fake_assets / "argus-agent-0.1.0.jar"
+    bundled_jar.write_bytes(b"jar")
+    fake_cli = fake_pkg_dir / "cli.py"
+    fake_cli.write_text("", encoding="utf-8")
+
+    monkeypatch.delenv("ARGUS_AGENT_JAR", raising=False)
+    monkeypatch.setattr(cli, "__file__", str(fake_cli))
+
+    resolved = cli._resolve_agent_jar(None)
+    assert resolved == bundled_jar

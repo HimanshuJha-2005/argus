@@ -5,13 +5,13 @@ Local-first in-process ASGI 3.0 **Runtime Sensor**, PII/secret entropy scanners,
 ## Installation
 
 ```bash
-# Runtime Sensor + Loopback Exporter only (minimal dependency: httpx)
-pip install -e ./argus-python
+# Unified CLI + local Collector + bundled Java Runtime Sensor
+pip install "runargus[collector]"
 
-# Include optional local Collector prototype dependencies (fastapi, uvicorn)
-pip install -e "./argus-python[collector]"
+# Sensor-only (FastAPI / ASGI middleware, minimal dependency: httpx)
+pip install runargus
 
-# Development & test suite dependencies
+# From a local source checkout
 pip install -e "./argus-python[dev]"
 ```
 

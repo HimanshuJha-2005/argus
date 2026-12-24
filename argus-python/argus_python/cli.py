@@ -82,6 +82,12 @@ def _resolve_agent_jar(explicit_agent: Path | None) -> Path:
     env_jar = (os.environ.get("ARGUS_AGENT_JAR") or "").strip()
     if env_jar and Path(env_jar).is_file():
         return Path(env_jar)
+    bundled_dir = Path(__file__).resolve().parent / "assets"
+    if bundled_dir.is_dir():
+        bundled = sorted(bundled_dir.glob("argus-agent-*.jar"))
+        bundled = [c for c in bundled if "original-" not in c.name]
+        if bundled:
+            return bundled[0]
     repo_root = Path(__file__).resolve().parents[2]
     candidates = sorted((repo_root / "argus-agent" / "target").glob("argus-agent-*.jar"))
     candidates = [c for c in candidates if "original-" not in c.name]

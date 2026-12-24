@@ -2,6 +2,7 @@
 /build/
 /dist/
 *.whl
+/argus_python/assets/*.jar
 .coverage*
 /htmlcov/
 .mypy_cache/
