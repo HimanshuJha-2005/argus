@@ -75,7 +75,7 @@ export function LandingPage({ guide = false }: { guide?: boolean }) {
 
   useEffect(() => {
     if (guide) return
-    document.title = 'Argus, In-Process Runtime API Security'
+    document.title = 'Argus'
   }, [guide])
 
   useEffect(() => {
