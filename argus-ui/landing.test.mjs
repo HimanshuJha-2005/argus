@@ -95,23 +95,24 @@ try {
   // 4. Header navigation links (without jump search box)
   assert.equal(await page.$('.jump-input'), null)
   const navLabels = await page.$$eval('.nav-links a', (els) => els.map((e) => e.innerText.trim()))
-  assert.deepEqual(navLabels, ['Flow', 'Mapping', 'Benchmarks'])
+  assert.deepEqual(navLabels, ['Quickstart', 'Flow', 'Mapping', 'Benchmarks'])
 
-  // 5. Interactive SVG system map
-  await page.click('#system-map .map-node:nth-of-type(3)')
+  // 5. Interactive SVG system map (1-to-1 hover/click; starts all white)
+  assert.equal((await page.$$('#system-map .map-node.active')).length, 0)
+  assert.equal((await page.$$('#system-map .map-legend div.active')).length, 0)
+  await page.click('#system-map .map-node:nth-of-type(2)')
+  assert.equal((await page.$$('#system-map .map-node.active')).length, 1)
+  assert.equal((await page.$$('#system-map .map-legend div.active')).length, 0)
+  await page.click('#system-map .map-legend div:nth-child(2)')
+  assert.equal((await page.$$('#system-map .map-legend div.active')).length, 1)
   assert.match(
     await page.$eval('#system-map .map-legend div.active', (el) => el.innerText),
     /2\. Bounded Queue/,
   )
-  await page.click('#system-map .map-node:nth-of-type(5)')
-  assert.match(
-    await page.$eval('#system-map .map-legend div.active', (el) => el.innerText),
-    /4\. CI Enforcement/,
-  )
 
-  // 6. Scroll reveal draws Graphite schema mapping elbows
-  await page.$eval('#before-after .graphite', (el) => el.scrollIntoView({ block: 'center' }))
-  await page.waitForSelector('#before-after .graphite.drawn', { timeout: 3000 })
+  // 6. Scroll reveal draws schema mapping elbows
+  await page.$eval('#before-after .panel', (el) => el.scrollIntoView({ block: 'center' }))
+  await page.waitForSelector('#before-after .panel.drawn', { timeout: 3000 })
 
   // 7. Verified failure modes 4-tab switcher
   const tabLabels = await page.$$eval('#moments [role="tab"]', (els) => els.map((e) => e.innerText.trim()))
@@ -126,12 +127,12 @@ try {
   assert.match(benchText, /\+0\.199 ms p50/)
   assert.match(benchText, /45\.569 µs/)
   assert.match(benchText, /80,477 reqs/)
-  assert.match(await page.$eval('#quickstart .close-screen', (el) => el.innerText), /133 tests passing/)
+  assert.match(await page.$eval('#quickstart .close-screen', (el) => el.innerText), /134 tests passing/)
 
   await page.click('#quickstart [aria-label="Shell"] button:nth-child(2)')
   const psSnippet = await page.$eval('#quickstart .close-pre', (el) => el.innerText)
   assert.match(psSnippet, /Activate\.ps1/)
-  assert.match(psSnippet, /argus status --service sample-java; argus gate/)
+  assert.match(psSnippet, /argus status --service my-service; argus gate/)
 
   // 9. Zero horizontal overflow across mobile, tablet, and desktop widths
   for (const vp of VIEWPORTS) {
