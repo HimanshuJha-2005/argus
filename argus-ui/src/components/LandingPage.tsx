@@ -51,15 +51,22 @@ const MOMENTS = [
   },
 ]
 
+type MapNodeId = 'java' | 'python' | 'buffer' | 'collector' | 'gate'
+
 export function LandingPage({ guide = false }: { guide?: boolean }) {
   const [heroRuntime, setHeroRuntime] = useState<'java' | 'python'>('java')
-  const [mapStep, setMapStep] = useState(0)
+  const [hoveredNode, setHoveredNode] = useState<MapNodeId | null>(null)
+  const [selectedNode, setSelectedNode] = useState<MapNodeId | null>(null)
+  const [hoveredCard, setHoveredCard] = useState<number | null>(null)
+  const [selectedCard, setSelectedCard] = useState<number | null>(null)
   const [momentIdx, setMomentIdx] = useState(0)
   const [qsRuntime, setQsRuntime] = useState<'java' | 'python'>('java')
   const [qsShell, setQsShell] = useState<'unix' | 'ps'>('unix')
   const [elbowsDrawn, setElbowsDrawn] = useState(false)
 
-  const graphiteRef = useRef<HTMLDivElement>(null)
+  const activeNode = hoveredNode ?? selectedNode
+  const activeCard = hoveredCard ?? selectedCard
+  const mappingRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     if (guide) return
@@ -67,14 +74,14 @@ export function LandingPage({ guide = false }: { guide?: boolean }) {
   }, [guide])
 
   useEffect(() => {
-    if (guide || !graphiteRef.current) return
+    if (guide || !mappingRef.current) return
     const observer = new IntersectionObserver(
       ([entry]) => {
         if (entry.isIntersecting) setElbowsDrawn(true)
       },
       { threshold: 0.25 },
     )
-    observer.observe(graphiteRef.current)
+    observer.observe(mappingRef.current)
     return () => observer.disconnect()
   }, [guide])
 
@@ -85,13 +92,12 @@ export function LandingPage({ guide = false }: { guide?: boolean }) {
 
   const activateCmd = qsShell === 'ps' ? '.\\.venv\\Scripts\\Activate.ps1' : 'source .venv/bin/activate'
   const sep = qsShell === 'ps' ? '; ' : ' && '
-  const mvnLine = qsRuntime === 'java' ? '\nmvn package -DskipTests' : ''
   const runLine =
     qsRuntime === 'java'
-      ? 'argus run --jar argus-sample/target/argus-sample-0.1.0-SNAPSHOT.jar --service sample-java'
-      : 'argus run --asgi examples.sample_fastapi:app --service sample-py --port 8000'
-  const serviceName = qsRuntime === 'java' ? 'sample-java' : 'sample-py'
-  const qsCommands = `python -m venv .venv\n${activateCmd}\npip install runargus${mvnLine}\n\n${runLine}\n\nargus status --service ${serviceName}${sep}argus gate --service ${serviceName} --min-severity HIGH`
+      ? 'argus run --jar target/your-app.jar --service my-service'
+      : 'argus run --asgi app.main:app --service my-service --port 8000'
+  const serviceName = 'my-service'
+  const qsCommands = `python -m venv .venv\n${activateCmd}\npip install runargus\n\n${runLine}\n\nargus status --service ${serviceName}${sep}argus gate --service ${serviceName} --min-severity HIGH`
 
   const activeMoment = MOMENTS[momentIdx]
 
@@ -120,6 +126,7 @@ export function LandingPage({ guide = false }: { guide?: boolean }) {
               </>
             ) : (
               <>
+                <a href="/quickstart">Quickstart</a>
                 <a href="#system-map">Flow</a>
                 <a href="#before-after">Mapping</a>
                 <a href="#benchmarks">Benchmarks</a>
@@ -227,13 +234,15 @@ export function LandingPage({ guide = false }: { guide?: boolean }) {
                     </circle>
 
                     <g
-                      className={`map-node ${mapStep === 0 ? 'active' : ''}`}
-                      onClick={() => setMapStep(0)}
+                      className={`map-node ${activeNode === 'java' ? 'active' : ''}`}
+                      onMouseEnter={() => setHoveredNode('java')}
+                      onMouseLeave={() => setHoveredNode(null)}
+                      onClick={() => setSelectedNode((cur) => (cur === 'java' ? null : 'java'))}
                       tabIndex={0}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault()
-                          setMapStep(0)
+                          setSelectedNode((cur) => (cur === 'java' ? null : 'java'))
                         }
                       }}
                     >
@@ -247,13 +256,15 @@ export function LandingPage({ guide = false }: { guide?: boolean }) {
                     </g>
 
                     <g
-                      className={`map-node ${mapStep === 0 ? 'active' : ''}`}
-                      onClick={() => setMapStep(0)}
+                      className={`map-node ${activeNode === 'python' ? 'active' : ''}`}
+                      onMouseEnter={() => setHoveredNode('python')}
+                      onMouseLeave={() => setHoveredNode(null)}
+                      onClick={() => setSelectedNode((cur) => (cur === 'python' ? null : 'python'))}
                       tabIndex={0}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault()
-                          setMapStep(0)
+                          setSelectedNode((cur) => (cur === 'python' ? null : 'python'))
                         }
                       }}
                     >
@@ -267,13 +278,15 @@ export function LandingPage({ guide = false }: { guide?: boolean }) {
                     </g>
 
                     <g
-                      className={`map-node ${mapStep === 1 ? 'active' : ''}`}
-                      onClick={() => setMapStep(1)}
+                      className={`map-node ${activeNode === 'buffer' ? 'active' : ''}`}
+                      onMouseEnter={() => setHoveredNode('buffer')}
+                      onMouseLeave={() => setHoveredNode(null)}
+                      onClick={() => setSelectedNode((cur) => (cur === 'buffer' ? null : 'buffer'))}
                       tabIndex={0}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault()
-                          setMapStep(1)
+                          setSelectedNode((cur) => (cur === 'buffer' ? null : 'buffer'))
                         }
                       }}
                     >
@@ -287,13 +300,15 @@ export function LandingPage({ guide = false }: { guide?: boolean }) {
                     </g>
 
                     <g
-                      className={`map-node ${mapStep === 2 ? 'active' : ''}`}
-                      onClick={() => setMapStep(2)}
+                      className={`map-node ${activeNode === 'collector' ? 'active' : ''}`}
+                      onMouseEnter={() => setHoveredNode('collector')}
+                      onMouseLeave={() => setHoveredNode(null)}
+                      onClick={() => setSelectedNode((cur) => (cur === 'collector' ? null : 'collector'))}
                       tabIndex={0}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault()
-                          setMapStep(2)
+                          setSelectedNode((cur) => (cur === 'collector' ? null : 'collector'))
                         }
                       }}
                     >
@@ -307,13 +322,15 @@ export function LandingPage({ guide = false }: { guide?: boolean }) {
                     </g>
 
                     <g
-                      className={`map-node ${mapStep === 3 ? 'active' : ''}`}
-                      onClick={() => setMapStep(3)}
+                      className={`map-node ${activeNode === 'gate' ? 'active' : ''}`}
+                      onMouseEnter={() => setHoveredNode('gate')}
+                      onMouseLeave={() => setHoveredNode(null)}
+                      onClick={() => setSelectedNode((cur) => (cur === 'gate' ? null : 'gate'))}
                       tabIndex={0}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault()
-                          setMapStep(3)
+                          setSelectedNode((cur) => (cur === 'gate' ? null : 'gate'))
                         }
                       }}
                     >
@@ -330,7 +347,13 @@ export function LandingPage({ guide = false }: { guide?: boolean }) {
 
                 <div className="map-legend">
                   {MAP_STEPS.map((step, i) => (
-                    <div key={step.title} className={mapStep === i ? 'active' : ''}>
+                    <div
+                      key={step.title}
+                      className={activeCard === i ? 'active' : ''}
+                      onMouseEnter={() => setHoveredCard(i)}
+                      onMouseLeave={() => setHoveredCard(null)}
+                      onClick={() => setSelectedCard((cur) => (cur === i ? null : i))}
+                    >
                       <strong>{step.title}</strong>
                       <span>{step.detail}</span>
                     </div>
@@ -349,8 +372,8 @@ export function LandingPage({ guide = false }: { guide?: boolean }) {
                 </p>
               </div>
 
-              <div ref={graphiteRef} className={`graphite ${elbowsDrawn ? 'drawn' : ''}`}>
-                <div className="graphite-head">
+              <div ref={mappingRef} className={`cut panel ${elbowsDrawn ? 'drawn' : ''}`}>
+                <div className="panel-head">
                   <span>Static OpenAPI vs. Observed Telemetry</span>
                   <strong>fastapi-realworld-backend (POST /api/users/login)</strong>
                 </div>
@@ -366,21 +389,21 @@ export function LandingPage({ guide = false }: { guide?: boolean }) {
   }
   /* /_unmatched absent from spec */
 }`}</pre>
-                  <svg className="mapping-elbows" viewBox="0 0 88 260" aria-hidden="true">
-                    <path className="elbow-line" d="M 0 112 C 36 112, 52 112, 88 112" />
-                    <path className="elbow-line" d="M 0 138 C 36 138, 52 138, 88 138" />
-                    <path className="elbow-line" d="M 0 212 C 36 212, 52 212, 88 212" />
+                  <svg className="mapping-elbows" viewBox="0 0 88 334" preserveAspectRatio="none" aria-hidden="true">
+                    <path className="elbow-line" d="M 0 141 C 36 141, 52 141, 88 141" />
+                    <path className="elbow-line" d="M 0 167 C 36 167, 52 167, 88 167" />
+                    <path className="elbow-line" d="M 0 271 C 36 271, 52 271, 88 271" />
                   </svg>
                   <pre className="mapping-col">{`{
   "paths": {
     "/api/users/login": {
       "post": {\n`}
                     <span className="map-row map-row--ok">{'        "200": { "token": "eyJhbG****oSqo" }'}</span>
-                    <span className="map-row map-row--err">{'+       "422": { "status", "type", "errors" }'}</span>
+                    <span className="map-row map-row--err">{'      + "422": { "status", "type", "errors" }'}</span>
                     {`      }
     }
   }\n`}
-                    <span className="map-row map-row--err">{'+ "GET /_unmatched": Shadow endpoint (exit 1)'}</span>
+                    <span className="map-row map-row--err">{'  + "GET /_unmatched": Shadow endpoint (exit 1)'}</span>
                     {'}'}
                   </pre>
                 </div>
@@ -411,8 +434,8 @@ export function LandingPage({ guide = false }: { guide?: boolean }) {
                 ))}
               </div>
 
-              <div className="graphite">
-                <div className="graphite-head">
+              <div className="cut panel">
+                <div className="panel-head">
                   <span>{activeMoment.file}</span>
                   <strong>{activeMoment.status}</strong>
                 </div>
@@ -516,17 +539,17 @@ export function LandingPage({ guide = false }: { guide?: boolean }) {
                 </div>
 
                 <div className="close-actions">
-                  <a className="key key--primary" href={GITHUB_URL} target="_blank" rel="noreferrer">
-                    Clone on GitHub
+                  <CopyButton label="Copy Quickstart commands" text="Copy commands" value={qsCommands} primary />
+                  <a className="key" href="/quickstart">
+                    Open Quickstart
                   </a>
-                  <CopyButton label="Copy Quickstart commands" text="Copy commands" value={qsCommands} />
                 </div>
               </div>
 
-              <div className="graphite close-screen">
-                <div className="graphite-head">
+              <div className="cut panel close-screen">
+                <div className="panel-head">
                   <span>Terminal</span>
-                  <strong>133 tests passing</strong>
+                  <strong>134 tests passing</strong>
                 </div>
                 <pre className="close-pre">{qsCommands}</pre>
               </div>

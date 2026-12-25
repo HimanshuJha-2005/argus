@@ -4,9 +4,10 @@ interface CopyButtonProps {
   value: string
   label: string
   text?: string
+  primary?: boolean
 }
 
-export function CopyButton({ value, label, text = 'Copy' }: CopyButtonProps) {
+export function CopyButton({ value, label, text = 'Copy', primary = false }: CopyButtonProps) {
   const [message, setMessage] = useState('')
   const timeout = useRef<number | undefined>(undefined)
 
@@ -25,7 +26,12 @@ export function CopyButton({ value, label, text = 'Copy' }: CopyButtonProps) {
 
   return (
     <span className="copy-wrap">
-      <button type="button" className="key key--sm" onClick={copy} aria-label={label}>
+      <button
+        type="button"
+        className={primary ? 'key key--primary' : 'key key--sm'}
+        onClick={copy}
+        aria-label={label}
+      >
         {message === 'Copied' ? 'Copied' : text}
       </button>
       {message && message !== 'Copied' && (

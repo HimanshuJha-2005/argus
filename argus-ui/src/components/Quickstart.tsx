@@ -3,8 +3,8 @@ import { CopyButton } from './landing/CopyButton'
 
 function CommandBlock({ title, code, copyLabel }: { title: string; code: string; copyLabel: string }) {
   return (
-    <div className="graphite qs-step-box">
-      <div className="graphite-head">
+    <div className="cut panel qs-step-box">
+      <div className="panel-head">
         <span>{title}</span>
         <CopyButton label={copyLabel} value={code} />
       </div>
@@ -24,7 +24,7 @@ export function Quickstart() {
   const port = java ? 8080 : 8000
 
   useEffect(() => {
-    document.title = 'Quickstart, Argus'
+    document.title = 'Argus'
   }, [])
 
   function switchRuntime(next: 'python' | 'java') {
@@ -33,10 +33,10 @@ export function Quickstart() {
   }
 
   const activateCmd = ps ? '.\\.venv\\Scripts\\Activate.ps1' : 'source .venv/bin/activate'
-  const installCmd = `python -m venv .venv\n${activateCmd}\npython -m pip install runargus${java ? '\nmvn package -DskipTests' : ''}`
+  const installCmd = `python -m venv .venv\n${activateCmd}\npython -m pip install runargus`
   const runCmd = java
-    ? 'argus run --jar argus-sample/target/argus-sample-0.1.0-SNAPSHOT.jar --service sample-java'
-    : 'argus run --asgi examples.sample_fastapi:app --service sample-py --port 8000'
+    ? 'argus run --jar target/your-app.jar --service sample-java'
+    : 'argus run --asgi app.main:app --service sample-py --port 8000'
   const service = java ? 'sample-java' : 'sample-py'
   const gateSep = ps ? '; ' : ' && '
   const gateCmd = `argus status --service ${service}${gateSep}argus gate --service ${service} --min-severity HIGH`
@@ -113,7 +113,7 @@ export function Quickstart() {
             </a>
             . Look for this Route Template under paths:
           </p>
-          <div className="graphite qs-step-box">
+          <div className="cut panel qs-step-box">
             <pre className="close-pre">{java ? '/api/v1/orders/{orderId}' : '/api/v1/orders/{order_id}'}</pre>
           </div>
         </section>
