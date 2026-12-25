@@ -213,6 +213,9 @@ export function LandingPage({ guide = false }: { guide?: boolean }) {
               </div>
 
               <div className="cut map-shell">
+                <div className="map-scroll-hint" aria-hidden="true">
+                  Swipe diagram to inspect full flow &rarr;
+                </div>
                 <div className="map-svg-wrap">
                   <svg
                     className="map-svg"
@@ -378,7 +381,9 @@ export function LandingPage({ guide = false }: { guide?: boolean }) {
                   <strong>fastapi-realworld-backend (POST /api/users/login)</strong>
                 </div>
                 <div className="mapping-grid">
-                  <pre className="mapping-col">{`{
+                  <div className="mapping-pane">
+                    <div className="mapping-col-title">Static OpenAPI</div>
+                    <pre className="mapping-col">{`{
   "paths": {
     "/api/users/login": {
       "post": {
@@ -389,23 +394,27 @@ export function LandingPage({ guide = false }: { guide?: boolean }) {
   }
   /* /_unmatched absent from spec */
 }`}</pre>
+                  </div>
                   <svg className="mapping-elbows" viewBox="0 0 88 334" preserveAspectRatio="none" aria-hidden="true">
                     <path className="elbow-line" d="M 0 141 C 36 141, 52 141, 88 141" />
                     <path className="elbow-line" d="M 0 167 C 36 167, 52 167, 88 167" />
                     <path className="elbow-line" d="M 0 271 C 36 271, 52 271, 88 271" />
                   </svg>
-                  <pre className="mapping-col">{`{
+                  <div className="mapping-pane">
+                    <div className="mapping-col-title">Observed Telemetry</div>
+                    <pre className="mapping-col">{`{
   "paths": {
     "/api/users/login": {
       "post": {\n`}
-                    <span className="map-row map-row--ok">{'        "200": { "token": "eyJhbG****oSqo" }'}</span>
-                    <span className="map-row map-row--err">{'      + "422": { "status", "type", "errors" }'}</span>
-                    {`      }
+                      <span className="map-row map-row--ok">{'        "200": { "token": "eyJhbG****oSqo" }'}</span>
+                      <span className="map-row map-row--err">{'      + "422": { "status", "type", "errors" }'}</span>
+                      {`      }
     }
   }\n`}
-                    <span className="map-row map-row--err">{'  + "GET /_unmatched": Shadow endpoint (exit 1)'}</span>
-                    {'}'}
-                  </pre>
+                      <span className="map-row map-row--err">{'  + "GET /_unmatched": Shadow endpoint (exit 1)'}</span>
+                      {'}'}
+                    </pre>
+                  </div>
                 </div>
               </div>
             </div>
