@@ -63,7 +63,7 @@ try {
   assert.equal(await canvasFrame(), reducedFrame)
   await page.emulateMediaFeatures([])
 
-  // 3. Hero Java / Python CLI toggle + clipboard success & denied error fallback
+  // 3. Hero Java / Python CLI toggle + clipboard states
   assert.equal(
     await page.$eval('#hero-cli', (el) => el.innerText),
     'argus run --jar app.jar --contract openapi.json',
@@ -92,15 +92,10 @@ try {
     window.denyCopy = false
   })
 
-  // 4. Search-led "/" jump navigation
-  await page.click('h1')
-  await page.keyboard.press('/')
-  await page.waitForSelector('.jump-menu')
-  await page.keyboard.type('Bench')
-  const jumpMatches = await page.$$eval('.jump-menu a', (els) => els.map((e) => e.innerText.trim()))
-  assert.deepEqual(jumpMatches, ['Benchmarks'])
-  await page.keyboard.press('Escape')
-  assert.equal(await page.$('.jump-menu'), null)
+  // 4. Header navigation links (without jump search box)
+  assert.equal(await page.$('.jump-input'), null)
+  const navLabels = await page.$$eval('.nav-links a', (els) => els.map((e) => e.innerText.trim()))
+  assert.deepEqual(navLabels, ['Flow', 'Mapping', 'Benchmarks'])
 
   // 5. Interactive SVG system map
   await page.click('#system-map .map-node:nth-of-type(3)')

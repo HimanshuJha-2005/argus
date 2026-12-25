@@ -5,14 +5,6 @@ import { CopyButton } from './landing/CopyButton'
 
 const GITHUB_URL = 'https://github.com/HimanshuJha-2005/argus'
 
-const JUMP_SECTIONS = [
-  { href: '#system-map', label: 'Runtime flow' },
-  { href: '#before-after', label: 'Schema mapping' },
-  { href: '#moments', label: 'Verified runs' },
-  { href: '#benchmarks', label: 'Benchmarks' },
-  { href: '#quickstart', label: 'Quickstart' },
-]
-
 const MAP_STEPS = [
   {
     title: '1. Runtime Sensors',
@@ -65,42 +57,14 @@ export function LandingPage({ guide = false }: { guide?: boolean }) {
   const [momentIdx, setMomentIdx] = useState(0)
   const [qsRuntime, setQsRuntime] = useState<'java' | 'python'>('java')
   const [qsShell, setQsShell] = useState<'unix' | 'ps'>('unix')
-  const [jumpQuery, setJumpQuery] = useState('')
-  const [jumpOpen, setJumpOpen] = useState(false)
   const [elbowsDrawn, setElbowsDrawn] = useState(false)
 
-  const jumpInputRef = useRef<HTMLInputElement>(null)
-  const jumpBoxRef = useRef<HTMLDivElement>(null)
   const graphiteRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     if (guide) return
     document.title = 'Argus'
   }, [guide])
-
-  useEffect(() => {
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === '/' && document.activeElement !== jumpInputRef.current) {
-        const tag = (document.activeElement as HTMLElement | null)?.tagName
-        if (tag === 'INPUT' || tag === 'TEXTAREA') return
-        e.preventDefault()
-        jumpInputRef.current?.focus()
-      } else if (e.key === 'Escape') {
-        e.preventDefault()
-        setJumpOpen(false)
-        jumpInputRef.current?.blur()
-      }
-    }
-    function onDocClick(e: MouseEvent) {
-      if (!jumpBoxRef.current?.contains(e.target as Node)) setJumpOpen(false)
-    }
-    document.addEventListener('keydown', onKeyDown)
-    document.addEventListener('click', onDocClick)
-    return () => {
-      document.removeEventListener('keydown', onKeyDown)
-      document.removeEventListener('click', onDocClick)
-    }
-  }, [])
 
   useEffect(() => {
     if (guide || !graphiteRef.current) return
@@ -129,9 +93,6 @@ export function LandingPage({ guide = false }: { guide?: boolean }) {
   const serviceName = qsRuntime === 'java' ? 'sample-java' : 'sample-py'
   const qsCommands = `python -m venv .venv\n${activateCmd}\npip install runargus${mvnLine}\n\n${runLine}\n\nargus status --service ${serviceName}${sep}argus gate --service ${serviceName} --min-severity HIGH`
 
-  const filteredSections = JUMP_SECTIONS.filter((item) =>
-    item.label.toLowerCase().includes(jumpQuery.trim().toLowerCase()),
-  )
   const activeMoment = MOMENTS[momentIdx]
 
   return (
@@ -148,40 +109,6 @@ export function LandingPage({ guide = false }: { guide?: boolean }) {
             </svg>
             Argus
           </a>
-
-          {!guide && (
-            <div className="jump-box" ref={jumpBoxRef}>
-              <label className="visually-hidden" htmlFor="jump-input">
-                Jump to section
-              </label>
-              <input
-                ref={jumpInputRef}
-                className="jump-input"
-                id="jump-input"
-                type="search"
-                placeholder="Jump to a section"
-                autoComplete="off"
-                value={jumpQuery}
-                onFocus={() => setJumpOpen(true)}
-                onChange={(e) => {
-                  setJumpQuery(e.target.value)
-                  setJumpOpen(true)
-                }}
-              />
-              <span className="jump-kbd" aria-hidden="true">
-                /
-              </span>
-              {jumpOpen && (
-                <div className="jump-menu">
-                  {filteredSections.map((item) => (
-                    <a key={item.href} href={item.href} onClick={() => setJumpOpen(false)}>
-                      {item.label}
-                    </a>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
 
           <nav className="nav-links" aria-label="Main">
             {guide ? (
