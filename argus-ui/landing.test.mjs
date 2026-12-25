@@ -134,7 +134,7 @@ try {
   assert.match(psSnippet, /Activate\.ps1/)
   assert.match(psSnippet, /argus status --service my-service; argus gate/)
 
-  // 9. Zero horizontal overflow across mobile, tablet, and desktop widths
+  // 9. Zero horizontal overflow & no clipped hero cards across mobile, tablet, and desktop widths
   for (const vp of VIEWPORTS) {
     await page.setViewport(vp)
     await new Promise((r) => setTimeout(r, 80))
@@ -143,6 +143,28 @@ try {
       clientWidth: document.documentElement.clientWidth,
     }))
     assert.equal(overflow.scrollWidth, overflow.clientWidth, `Horizontal overflow at ${vp.width}px`)
+
+    const clipped = await page.evaluate(() => {
+      const vw = window.innerWidth
+      const selectors = [
+        '.brand',
+        '.nav-links a',
+        '.nav-inner .key',
+        '.hero-content',
+        '.hero-telemetry',
+        '.cli-chip',
+        'button[aria-label="Copy CLI command"]',
+        '#moments .panel',
+        '#quickstart .panel',
+      ]
+      return selectors
+        .map((sel) => {
+          const rect = document.querySelector(sel)?.getBoundingClientRect()
+          return rect ? { sel, left: Math.round(rect.left), right: Math.round(rect.right), vw } : null
+        })
+        .filter((item) => item && (item.left < 12 || item.right > item.vw - 12))
+    })
+    assert.deepEqual(clipped, [], `Clipped or flush elements at ${vp.width}px: ${JSON.stringify(clipped)}`)
   }
 
   // 10. Dedicated /quickstart guide route & query persistence
