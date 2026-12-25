@@ -7,7 +7,7 @@
 Attaches inside Spring Boot (`-javaagent`) and FastAPI (ASGI) during testing, staging, and CI/CD—catching secret leaks, Shadow Endpoints, and runtime Contract Drift without network proxies or off-host payload shipping.
 
 <p>
-  <a href="https://runargus.dev">Website</a> &nbsp;·&nbsp;
+  <a href="https://runargus.pages.dev">Website</a> &nbsp;·&nbsp;
   <a href="#why-runtime">Why Runtime</a> &nbsp;·&nbsp;
   <a href="#what-argus-catches">What It Catches</a> &nbsp;·&nbsp;
   <a href="#how-it-stays-safe-under-load">Load Safety</a> &nbsp;·&nbsp;
