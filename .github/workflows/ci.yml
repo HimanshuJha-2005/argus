@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  java:
+    name: Java 21 (Core, Agent, Sample)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Build, shade, and test Maven modules
+        run: mvn test package --batch-mode
+
+  python:
+    name: Python 3.12 (CLI, ASGI Sensor, Collector)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: argus-python/pyproject.toml
+      - name: Install runargus and dev dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e "./argus-python[dev]"
+      - name: Run pytest suite
+        run: python -m pytest argus-python/tests -v
+
+  ui:
+    name: UI Build & Browser E2E
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: argus-ui/package-lock.json
+      - name: Install dependencies and build
+        working-directory: argus-ui
+        run: |
+          npm ci
+          npm run build
+      - name: Run Puppeteer browser E2E suite
+        working-directory: argus-ui
+        env:
+          CI: "true"
+        run: |
+          CHROME_BIN="$(command -v google-chrome || command -v chromium-browser || command -v chromium || true)"
+          if [ -z "$CHROME_BIN" ]; then
+            echo "Chrome not found on runner" >&2
+            exit 1
+          fi
+          CHROME_PATH="$CHROME_BIN" npm test
