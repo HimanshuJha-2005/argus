@@ -16,11 +16,12 @@ let browser
 
 try {
   await server.listen()
-  browser = await puppeteer.launch(
-    process.env.CHROME_PATH
+  browser = await puppeteer.launch({
+    ...(process.env.CHROME_PATH
       ? { executablePath: process.env.CHROME_PATH }
-      : { channel: 'chrome' },
-  )
+      : { channel: 'chrome' }),
+    ...(process.env.CI ? { args: ['--no-sandbox', '--disable-setuid-sandbox'] } : {}),
+  })
 
   const page = await browser.newPage()
   const errors = []
