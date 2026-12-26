@@ -24,4 +24,4 @@ npm test
 
 The build writes to `dist/`. The browser tests start their own loopback server and use an installed copy of Chrome. Set `CHROME_PATH` to the browser executable if Chrome is in a nonstandard location.
 
-The tests verify the hero ASCII field (and `prefers-reduced-motion` pause), navigation links, interactive SVG system map, Graphite schema mapping elbows, verified finding tabs, clipboard copy states, zero horizontal overflow across viewports (`320px` to `1920px`), and `/quickstart` query persistence. Neither command deploys the site.
+The tests verify the hero ASCII field (and `prefers-reduced-motion` pause), navigation links, interactive SVG system map, Cobalt schema mapping elbows, verified finding tabs, clipboard copy states, zero horizontal overflow across viewports (`320px` to `1920px`), and `/quickstart` query persistence. Neither command deploys the site.

@@ -16,6 +16,8 @@ Attaches inside Spring Boot (`-javaagent`) and FastAPI (ASGI) during testing, st
   <a href="./docs/RUNTIME_VS_STATIC_EXPERIMENTS.md">OSS Experiments</a>
 </p>
 
+[![CI](https://github.com/HimanshuJha-2005/argus/actions/workflows/ci.yml/badge.svg)](https://github.com/HimanshuJha-2005/argus/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/runargus?style=flat-square&color=blue)](https://pypi.org/project/runargus/)
 ![Java 21](https://img.shields.io/badge/Java-21%20LTS-orange?style=flat-square)
 ![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?style=flat-square)
 ![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3%20%26%204-6DB33F?style=flat-square)
@@ -170,13 +172,13 @@ argus gate --service orders-python --contract path/to/openapi.json --min-severit
 ```
 
 <details>
-<summary><strong>Build from Source & Run Full Test Suites (133 Tests)</strong></summary>
+<summary><strong>Build from Source & Run Full Test Suites (134 Tests)</strong></summary>
 
 ```bash
 git clone https://github.com/HimanshuJha-2005/argus.git
 cd argus
 
-# Python CLI, ASGI Runtime Sensor, scanners & Collector (114 tests)
+# Python CLI, ASGI Runtime Sensor, scanners & Collector (115 tests)
 python -m venv .venv
 source .venv/bin/activate   # PowerShell: .\.venv\Scripts\Activate.ps1
 pip install -e "./argus-python[dev]"
