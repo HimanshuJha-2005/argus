@@ -216,10 +216,6 @@ Every number below is measured locally via reproducible scripts—never estimate
 
 ---
 
-## Founding Team
-
-- **Himanshu Jha** ([@HimanshuJha-2005](https://github.com/HimanshuJha-2005)) — Co-Founder & CTO (`argus-agent`, `argus-core`, `argus` CLI)
-- **Vansh Mhatre** — Co-Founder & Head of Product/Data (`argus-python`, PII Entropy Engine, `argus-ui`)
-- **Koustav Naskar** — Co-Founder & Head of Growth (Documentation, Grants, DevRel)
+**The Founding Team:** Himanshu Jha ([@HimanshuJha-2005](https://github.com/HimanshuJha-2005)), Vansh Mhatre and Koustav Naskar
 
 Contributions must follow [AGENTS.md](./AGENTS.md) and [GLOSSARY.md](./GLOSSARY.md).
