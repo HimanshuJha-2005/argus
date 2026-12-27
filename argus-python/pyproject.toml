@@ -32,7 +32,7 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://runargus.dev"
+Homepage = "https://runargus.pages.dev"
 Repository = "https://github.com/HimanshuJha-2005/argus"
 Issues = "https://github.com/HimanshuJha-2005/argus/issues"
 
