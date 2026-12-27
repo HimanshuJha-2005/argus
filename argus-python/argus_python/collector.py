@@ -896,7 +896,7 @@ def create_collector_app(
 ) -> FastAPI:
     store = state or CollectorState()
     expected_token = auth_token if auth_token is not None else (os.environ.get("ARGUS_COLLECTOR_TOKEN") or "").strip()
-    app = FastAPI(title="Argus Local Collector", version="0.1.0")
+    app = FastAPI(title="Argus Local Collector", version="0.1.1")
     app.add_middleware(
         TrustedHostMiddleware,
         allowed_hosts=["127.0.0.1", "localhost", "::1", "[::1]", "testserver"],
