@@ -80,11 +80,11 @@ export function Quickstart() {
         <section className="qs-step" id="install">
           <h2>1. Prepare your environment</h2>
           <p>
-            Requires Python 3.11 or newer{java ? ', plus JDK 21 and Maven 3.9 for the Spring Boot sample' : ''}. Run from the root of your{' '}
+            Requires Python 3.11 or newer{java ? ', plus JDK 21 for your Spring Boot fat-JAR' : ''}. Run from your own service directory, or clone the{' '}
             <a href="https://github.com/HimanshuJha-2005/argus" target="_blank" rel="noreferrer">
-              Argus checkout
-            </a>
-            .
+              Argus repository
+            </a>{' '}
+            if you want to try the included sample apps.
           </p>
           <CommandBlock title="Environment setup" copyLabel="Copy install commands" code={installCmd} />
         </section>
@@ -92,8 +92,8 @@ export function Quickstart() {
         <section className="qs-step" id="run">
           <h2>2. Launch in one command</h2>
           <p>
-            The unified CLI auto-starts the local Collector on port 4319 and attaches the Runtime Sensor
-            {!java ? ' (run from the argus-python directory)' : ''}.
+            The unified CLI auto-starts the local Collector on port 4319 and attaches the{' '}
+            {java ? 'Java -javaagent Runtime Sensor' : 'ASGI Runtime Sensor to your FastAPI target'}.
           </p>
           <CommandBlock title="argus run" copyLabel="Copy run command" code={runCmd} />
           <p>In a second terminal, inspect live endpoints and enforce the CI gate:</p>
@@ -103,15 +103,15 @@ export function Quickstart() {
         <section className="qs-step" id="verify">
           <h2>3. Verify the Contract</h2>
           <p>
-            Open{' '}
-            <a href={`http://127.0.0.1:${port}/api/v1/orders/42`} target="_blank" rel="noreferrer">
-              the sample order endpoint
+            Send a request to one of your endpoints on{' '}
+            <a href={`http://127.0.0.1:${port}/`} target="_blank" rel="noreferrer">
+              localhost:{port}
             </a>{' '}
             and then check{' '}
             <a href="http://127.0.0.1:4319/v1/openapi.json" target="_blank" rel="noreferrer">
               the generated OpenAPI document
             </a>
-            . Look for this Route Template under paths:
+            . Parameterized Route Templates will appear under <span className="mono">paths</span> like this:
           </p>
           <div className="cut panel qs-step-box">
             <pre className="close-pre">{java ? '/api/v1/orders/{orderId}' : '/api/v1/orders/{order_id}'}</pre>
