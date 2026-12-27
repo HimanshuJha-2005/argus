@@ -48,7 +48,12 @@ jobs:
         shell: bash
         run: |
           mkdir -p argus-python/argus_python/assets
-          cp argus-agent/target/argus-agent-*-shaded.jar "argus-python/argus_python/assets/argus-agent-${RELEASE_VERSION}.jar"
+          AGENT_JAR="$(ls argus-agent/target/argus-agent-*.jar | grep -v '/original-' | grep -v -- '-shaded\.jar$' | head -n 1)"
+          if [ -z "$AGENT_JAR" ] || [ ! -f "$AGENT_JAR" ]; then
+            echo "Shaded argus-agent JAR not found in argus-agent/target" >&2
+            exit 1
+          fi
+          cp "$AGENT_JAR" "argus-python/argus_python/assets/argus-agent-${RELEASE_VERSION}.jar"
           python -m pip install --upgrade pip build twine
           pip install -e "./argus-python[dev]"
           python -m pytest argus-python/tests -v
