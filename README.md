@@ -24,11 +24,9 @@ Attaches inside Spring Boot (`-javaagent`) and FastAPI (ASGI) during testing, st
 ![FastAPI](https://img.shields.io/badge/FastAPI-ASGI%203.0-009688?style=flat-square)
 ![License](https://img.shields.io/badge/License-Apache%202.0-blue?style=flat-square)
 
-<br /><br />
-
-<img src="./docs/assets/argus-cli-catch.png" alt="Argus CLI detecting an active secret leak on GET /api/v1/internal/dump and failing CI with exit code 1" width="880" />
-
 </div>
+
+https://github.com/user-attachments/assets/80c27f91-c9a7-48f5-8e48-9027d689a076
 
 ---
 
@@ -48,6 +46,10 @@ Argus runs **inside the application process** after TLS termination:
 ---
 
 ## What Argus Catches
+
+<p align="center">
+  <img src="./docs/assets/argus-cli-catch.png" alt="Argus CLI detecting an active secret leak on GET /api/v1/internal/dump and failing CI with exit code 1" width="880" />
+</p>
 
 Verified live against unmodified [`spring-petclinic-rest`](https://github.com/spring-petclinic/spring-petclinic-rest) (`v4.0.2`) and [`fastapi-realworld-backend`](https://github.com/borys25ol/fastapi-realworld-backend) compared against each app's own OpenAPI spec ([full experiment report](./docs/RUNTIME_VS_STATIC_EXPERIMENTS.md)):
 
