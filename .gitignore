@@ -45,6 +45,8 @@ dist/
 
 # Local pitch decks and generated exports
 output/
+brag-output/
+brag-output-*/
 
 # Local landing page design reviews and screenshots
 /argus-ui/.hallmark/
