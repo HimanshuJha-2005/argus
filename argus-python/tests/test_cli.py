@@ -226,3 +226,88 @@ def test_resolve_agent_jar_uses_bundled_asset(tmp_path: Path, monkeypatch):
 
     resolved = cli._resolve_agent_jar(None)
     assert resolved == bundled_jar
+
+
+def test_cli_reports_http_error_without_saying_unreachable(monkeypatch, capsys):
+    import io
+    import urllib.error
+    from argus_python.cli import main
+
+    def raise_413(url: str, *, method: str = "GET", body=None):
+        raise urllib.error.HTTPError(
+            url,
+            413,
+            "Payload Too Large",
+            {},
+            io.BytesIO(b'{"detail":"Payload Too Large"}'),
+        )
+
+    monkeypatch.setattr("argus_python.gate.http_json", raise_413)
+    assert main(["gate"]) == 2
+    err = capsys.readouterr().err
+    assert "413" in err
+    assert "Payload Too Large" in err
+    assert "unreachable" not in err.lower()
+
+    assert main(["status"]) == 2
+    err_status = capsys.readouterr().err
+    assert "413" in err_status
+    assert "unreachable" not in err_status.lower()
+
+
+def test_cli_run_asgi_factory_invokes_factory_function(monkeypatch):
+    from argus_python.cli import main
+
+    def make_app() -> FastAPI:
+        return FastAPI()
+
+    mod = ModuleType("_argus_dummy_factory_mod")
+    mod.create_app = make_app  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "_argus_dummy_factory_mod", mod)
+
+    captured = {}
+
+    def fake_uvicorn_run(app_obj, *, host, port, **kw):
+        captured["app"] = app_obj
+
+    monkeypatch.setattr("argus_python.cli._is_collector_up", lambda url: True)
+    monkeypatch.setattr("uvicorn.run", fake_uvicorn_run)
+
+    code = main(["run", "--asgi", "_argus_dummy_factory_mod:create_app", "--factory", "--service", "factory-py"])
+    assert code == 0
+    assert isinstance(captured["app"], ArgusASGIMiddleware)
+    assert isinstance(captured["app"].app, FastAPI)
+    assert captured["app"].config.service_name == "factory-py"
+
+
+def test_cli_gate_warns_on_truncated_payloads_unless_strict_incomplete(monkeypatch, capsys):
+    from argus_python.cli import main
+
+    trunc_topo = {
+        "kpis": {
+            "active_endpoints": 1,
+            "shadow_endpoints": 0,
+            "active_leaks": 0,
+            "incomplete_inspections_total": 1,
+        },
+        "endpoints": [
+            {"endpoint": "GET /v1/models", "has_drift": False, "is_shadow": False, "drift_reasons": []}
+        ],
+    }
+
+    def fake_http_json(url: str, *, method: str = "GET", body=None):
+        if "/v1/topology" in url:
+            return trunc_topo
+        if "/v1/alerts" in url:
+            return {"alerts": []}
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr("argus_python.gate.http_json", fake_http_json)
+    assert main(["gate"]) == 0
+    out = capsys.readouterr().out
+    assert "PASSED" in out
+    assert "--strict-incomplete" in out
+
+    assert main(["gate", "--strict-incomplete"]) == 1
+    fail_out = capsys.readouterr().out
+    assert "FAILED" in fail_out

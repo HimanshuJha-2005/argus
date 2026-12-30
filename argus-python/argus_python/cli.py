@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import json
 import os
 import signal
 import subprocess
@@ -98,7 +99,7 @@ def _resolve_agent_jar(explicit_agent: Path | None) -> Path:
     )
 
 
-def _load_asgi_target(target_spec: str) -> Any:
+def _load_asgi_target(target_spec: str, *, factory: bool = False) -> Any:
     if ":" not in target_spec:
         raise ValueError(f"Expected module:attribute for --asgi, got {target_spec!r}")
     mod_name, attr_name = target_spec.split(":", 1)
@@ -108,7 +109,31 @@ def _load_asgi_target(target_spec: str) -> Any:
     obj = module
     for part in attr_name.split("."):
         obj = getattr(obj, part)
+    if factory:
+        if not callable(obj):
+            raise TypeError(f"Expected callable factory for --factory, got {target_spec!r}")
+        return obj()
     return obj
+
+
+def _report_collector_error(collector_url: str, exc: Exception) -> int:
+    if isinstance(exc, urllib.error.HTTPError):
+        detail = str(exc.reason or "")
+        try:
+            raw = exc.read().decode("utf-8", errors="replace").strip()
+            if raw:
+                parsed = json.loads(raw)
+                detail = str(parsed.get("detail") or raw) if isinstance(parsed, dict) else raw
+        except Exception:
+            pass
+        suffix = f": {detail}" if detail else ""
+        print(
+            _style("1;31", f"[ARGUS] Collector rejected request at {collector_url} (HTTP {exc.code}){suffix}"),
+            file=sys.stderr,
+        )
+        return 2
+    print(_style("1;31", f"[ARGUS] Collector unreachable at {collector_url}: {exc}"), file=sys.stderr)
+    return 2
 
 
 def _cmd_collector(args: argparse.Namespace) -> int:
@@ -130,10 +155,10 @@ def _cmd_gate(args: argparse.Namespace) -> int:
             reset=args.reset,
             min_severity=args.min_severity,
             policy_path=args.policy,
+            strict_incomplete=args.strict_incomplete,
         )
-    except (urllib.error.URLError, OSError) as exc:
-        print(_style("1;31", f"[ARGUS] Collector unreachable at {args.collector_url}: {exc}"), file=sys.stderr)
-        return 2
+    except (urllib.error.HTTPError, urllib.error.URLError, OSError) as exc:
+        return _report_collector_error(args.collector_url, exc)
 
 
 def _cmd_status(args: argparse.Namespace) -> int:
@@ -141,9 +166,8 @@ def _cmd_status(args: argparse.Namespace) -> int:
     qs = argus_gate.service_query(args.service)
     try:
         topo = argus_gate.http_json(f"{base}/v1/topology{qs}")
-    except (urllib.error.URLError, OSError) as exc:
-        print(_style("1;31", f"[ARGUS] Collector unreachable at {base}: {exc}"), file=sys.stderr)
-        return 2
+    except (urllib.error.HTTPError, urllib.error.URLError, OSError) as exc:
+        return _report_collector_error(base, exc)
 
     kpis = topo.get("kpis") or {}
     label = f"{base} · service={args.service}" if args.service else base
@@ -218,7 +242,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         elif args.asgi is not None:
             import uvicorn
 
-            target_app = _load_asgi_target(args.asgi)
+            target_app = _load_asgi_target(args.asgi, factory=args.factory)
             service_name = service_name or args.asgi.split(":", 1)[0]
             collector_token = (os.environ.get("ARGUS_COLLECTOR_TOKEN") or "").strip()
             _print_banner(f"Wrapping ASGI app '{args.asgi}' on http://{args.host}:{args.port}")
@@ -236,15 +260,19 @@ def _cmd_run(args: argparse.Namespace) -> int:
             return 2
 
         if args.contract is not None:
-            gate_code = argus_gate.run_gate(
-                collector_url=collector_url,
-                contract=args.contract,
-                allow_shadow=args.allow_shadow,
-                allow_drift=args.allow_drift,
-                service=service_name,
-                min_severity=args.min_severity,
-                policy_path=args.policy,
-            )
+            try:
+                gate_code = argus_gate.run_gate(
+                    collector_url=collector_url,
+                    contract=args.contract,
+                    allow_shadow=args.allow_shadow,
+                    allow_drift=args.allow_drift,
+                    service=service_name,
+                    min_severity=args.min_severity,
+                    policy_path=args.policy,
+                    strict_incomplete=args.strict_incomplete,
+                )
+            except (urllib.error.HTTPError, urllib.error.URLError, OSError) as exc:
+                return _report_collector_error(collector_url, exc)
             if gate_code != 0:
                 return gate_code
         return exit_code
@@ -276,6 +304,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_gate.add_argument("--reset", action="store_true", help="Reset Collector state before running gate")
     p_gate.add_argument("--allow-shadow", action="store_true")
     p_gate.add_argument("--allow-drift", action="store_true")
+    p_gate.add_argument("--strict-incomplete", action="store_true", help="Fail gate if any payload exceeded the 64 KB inspection cap")
     p_gate.set_defaults(func=_cmd_gate)
 
     p_status = sub.add_parser("status", help="Inspect live Collector KPIs and observed endpoints")
@@ -287,6 +316,7 @@ def build_parser() -> argparse.ArgumentParser:
     target = p_run.add_mutually_exclusive_group(required=True)
     target.add_argument("--jar", type=Path, help="Spring Boot / JVM fat-JAR to instrument with -javaagent")
     target.add_argument("--asgi", help="Python ASGI target (e.g. app.main:app) to wrap with ArgusASGIMiddleware")
+    p_run.add_argument("--factory", action="store_true", help="Treat --asgi target as a 0-arg app factory")
     p_run.add_argument("--agent", type=Path, default=None, help="Path to argus-agent.jar")
     p_run.add_argument("--service", default=None, help="Service name label for telemetry")
     p_run.add_argument("--host", default="127.0.0.1", help="ASGI bind host")
@@ -299,6 +329,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--reset", action="store_true", help="Reset running Collector state before starting")
     p_run.add_argument("--allow-shadow", action="store_true")
     p_run.add_argument("--allow-drift", action="store_true")
+    p_run.add_argument("--strict-incomplete", action="store_true", help="Fail gate if any payload exceeded the 64 KB inspection cap")
     p_run.add_argument("extra_args", nargs=argparse.REMAINDER)
     p_run.set_defaults(func=_cmd_run)
 
