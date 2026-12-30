@@ -4,8 +4,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Constructor;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Bridges Servlet wrapper loading across Spring Boot LaunchedClassLoader and AppClassLoader.
@@ -17,18 +16,31 @@ public final class ServletWrapperBridge {
     private static final String WRAPPERS_CLASS = "io.argus.agent.ArgusPayloadWrappers";
     private static final String REQ_WRAPPER_CLASS = WRAPPERS_CLASS + "$ArgusRequestWrapper";
     private static final String RESP_WRAPPER_CLASS = WRAPPERS_CLASS + "$ArgusResponseWrapper";
+    private static final String SERVLET_REQ_IFACE = "jakarta.servlet.http.HttpServletRequest";
+    private static final String SERVLET_RESP_IFACE = "jakarta.servlet.http.HttpServletResponse";
 
-    private static final Map<ClassLoader, WrapperConstructors> CACHE = new ConcurrentHashMap<>();
+    private static final AtomicLong WRAPPER_FAILURES = new AtomicLong(0L);
+    private static final ClassValue<WrapperConstructors> CACHE = new ClassValue<>() {
+        @Override
+        protected WrapperConstructors computeValue(Class<?> type) {
+            return createConstructors(type.getClassLoader());
+        }
+    };
 
     private ServletWrapperBridge() {}
+
+    public static long wrapperFailureCount() {
+        return WRAPPER_FAILURES.get();
+    }
 
     public static Object wrapRequest(Object request) {
         if (request == null || request instanceof CapturedPayload) {
             return request;
         }
         try {
-            return constructorsFor(request.getClass().getClassLoader()).reqCtor.newInstance(request);
+            return CACHE.get(request.getClass()).reqCtor.newInstance(request);
         } catch (Throwable ignored) {
+            WRAPPER_FAILURES.incrementAndGet();
             return request;
         }
     }
@@ -38,27 +50,26 @@ public final class ServletWrapperBridge {
             return response;
         }
         try {
-            return constructorsFor(response.getClass().getClassLoader()).respCtor.newInstance(response);
+            return CACHE.get(response.getClass()).respCtor.newInstance(response);
         } catch (Throwable ignored) {
+            WRAPPER_FAILURES.incrementAndGet();
             return response;
         }
     }
 
-    private static WrapperConstructors constructorsFor(ClassLoader targetCl) {
-        ClassLoader key = targetCl != null ? targetCl : ServletWrapperBridge.class.getClassLoader();
-        return CACHE.computeIfAbsent(key, ServletWrapperBridge::createConstructors);
-    }
-
     private static WrapperConstructors createConstructors(ClassLoader targetCl) {
+        ClassLoader effectiveCl = targetCl != null ? targetCl : ServletWrapperBridge.class.getClassLoader();
         try {
             ChildOnlyWrapperClassLoader loader = new ChildOnlyWrapperClassLoader(
-                    targetCl,
+                    effectiveCl,
                     ServletWrapperBridge.class.getClassLoader()
             );
             Class<?> reqCls = Class.forName(REQ_WRAPPER_CLASS, true, loader);
             Class<?> respCls = Class.forName(RESP_WRAPPER_CLASS, true, loader);
-            Constructor<?> reqCtor = reqCls.getDeclaredConstructors()[0];
-            Constructor<?> respCtor = respCls.getDeclaredConstructors()[0];
+            Class<?> reqIface = Class.forName(SERVLET_REQ_IFACE, false, effectiveCl);
+            Class<?> respIface = Class.forName(SERVLET_RESP_IFACE, false, effectiveCl);
+            Constructor<?> reqCtor = reqCls.getDeclaredConstructor(reqIface);
+            Constructor<?> respCtor = respCls.getDeclaredConstructor(respIface);
             reqCtor.setAccessible(true);
             respCtor.setAccessible(true);
             return new WrapperConstructors(reqCtor, respCtor);

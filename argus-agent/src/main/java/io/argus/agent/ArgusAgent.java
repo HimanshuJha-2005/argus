@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 
 import static net.bytebuddy.matcher.ElementMatchers.named;
+import static net.bytebuddy.matcher.ElementMatchers.takesArgument;
 import static net.bytebuddy.matcher.ElementMatchers.takesArguments;
 
 /**
@@ -113,10 +114,16 @@ public final class ArgusAgent {
 
     public static AgentBuilder buildAgentBuilder() {
         return new AgentBuilder.Default()
+                .with(AgentBuilder.RedefinitionStrategy.RETRANSFORMATION)
                 .with(AgentBuilder.Listener.StreamWriting.toSystemError().withErrorsOnly())
                 .type(named("org.springframework.web.servlet.DispatcherServlet"))
                 .transform((builder, typeDescription, classLoader, module, protectionDomain) ->
-                        builder.method(named("doDispatch").and(takesArguments(2)))
+                        builder.method(
+                                        named("doDispatch")
+                                                .and(takesArguments(2))
+                                                .and(takesArgument(0, named("jakarta.servlet.http.HttpServletRequest")))
+                                                .and(takesArgument(1, named("jakarta.servlet.http.HttpServletResponse")))
+                                )
                                .intercept(Advice.to(DispatcherServletAdvice.class))
                 );
     }
