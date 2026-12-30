@@ -155,3 +155,15 @@ def test_secrets_catches_extended_patterns():
 def test_comma_separated_counts_are_not_phone_numbers():
     report = PayloadInspector().inspect(b"[415,555,1234]")
     assert not any(f.description == "Phone Number" for f in report.findings)
+
+
+def test_dedup_repeat_finding_does_not_mark_inspection_truncated():
+    report = PayloadInspector().inspect(b'{"a":"ops@x.io","b":"ops@x.io"}')
+    assert len(report.findings) == 1
+    assert report.inspection_truncated is False
+
+    tok = "sk_live_" + "000000000000000000000001"
+    escaped = PayloadInspector().inspect(f'{{"a":"{tok}","b":"{tok}\\n"}}'.encode("utf-8"))
+    assert len(escaped.findings) == 1
+    assert escaped.findings[0].category == FindingCategory.SECRET_LEAK
+    assert escaped.inspection_truncated is False

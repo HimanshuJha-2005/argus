@@ -83,14 +83,17 @@ class PayloadInspector:
         findings: list[SecurityFinding] = []
         occupied_spans: list[tuple[int, int]] = []
         seen_keys: set[tuple[FindingCategory, str, str]] = set()
-        suppressed = 0
+        dedup_suppressed = 0
+        cap_suppressed = 0
 
         def _accept(start: int, end: int, finding: SecurityFinding, *, record_span: bool = True) -> None:
-            nonlocal suppressed
+            nonlocal dedup_suppressed, cap_suppressed
             if self.policy.deduplicate:
                 key = (finding.category, finding.description, finding.matched_sample)
                 if key in seen_keys:
-                    suppressed += 1
+                    if record_span and start >= 0 and end > start:
+                        insert_span_sorted(occupied_spans, start, end)
+                    dedup_suppressed += 1
                     return
                 seen_keys.add(key)
             if len(findings) >= self.policy.max_findings:
@@ -102,7 +105,7 @@ class PayloadInspector:
                     if r < lowest_rank:
                         lowest_rank = r
                         lowest_idx = idx
-                suppressed += 1
+                cap_suppressed += 1
                 if lowest_idx >= 0:
                     findings[lowest_idx] = finding
                 return
@@ -159,8 +162,8 @@ class PayloadInspector:
             has_leaks=bool(findings),
             findings=tuple(findings),
             inferred_schema=schema,
-            inspection_truncated=inspection_truncated or suppressed > 0,
-            findings_suppressed=suppressed,
+            inspection_truncated=inspection_truncated or cap_suppressed > 0,
+            findings_suppressed=dedup_suppressed + cap_suppressed,
         )
 
 
