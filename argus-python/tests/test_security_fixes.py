@@ -286,7 +286,7 @@ async def test_exporter_includes_producer_id_and_export_failed_events_total():
     await exp.stop()
 
 
-def test_gate_fails_closed_on_incomplete_kpis_and_blocks_bad_urls():
+def test_gate_fails_closed_on_incomplete_kpis_and_blocks_bad_urls(capsys):
     from argus_python import gate
 
     clean_topo = {"kpis": {"shadow_endpoints": 0}, "endpoints": []}
@@ -294,11 +294,17 @@ def test_gate_fails_closed_on_incomplete_kpis_and_blocks_bad_urls():
     for kpi_key in (
         "dropped_events_total",
         "export_failed_events_total",
-        "incomplete_inspections_total",
         "endpoint_table_drops_total",
     ):
         bad_topo = {"kpis": {"shadow_endpoints": 0, kpi_key: 1}, "endpoints": []}
         assert gate.evaluate_gate(topology=bad_topo, alerts=[]) == 1
+
+    trunc_topo = {"kpis": {"shadow_endpoints": 0, "incomplete_inspections_total": 2}, "endpoints": []}
+    assert gate.evaluate_gate(topology=trunc_topo, alerts=[]) == 0
+    out = capsys.readouterr().out
+    assert "64 KB" in out
+    assert "--strict-incomplete" in out
+    assert gate.evaluate_gate(topology=trunc_topo, alerts=[], fail_on_truncated=True) == 1
 
     with pytest.raises(ValueError, match="scheme"):
         gate.http_json("file:///etc/passwd")
@@ -307,7 +313,7 @@ def test_gate_fails_closed_on_incomplete_kpis_and_blocks_bad_urls():
 
 
 def test_collector_cors_preflight_body_cap_nested_validation_ref_depth_and_malformed_event():
-    from argus_python.collector import MAX_CONTRACT_BODY_BYTES, MAX_ENDPOINTS
+    from argus_python.collector import MAX_ENDPOINTS, MAX_TELEMETRY_BODY_BYTES
 
     app = create_collector_app(auth_token="tok")
     client = TestClient(app)
@@ -323,11 +329,21 @@ def test_collector_cors_preflight_body_cap_nested_validation_ref_depth_and_malfo
     )
     assert preflight.status_code == 200
 
-    # Oversized contract rejected with 413
-    oversized = '{"paths":{},"pad":"' + ("x" * (MAX_CONTRACT_BODY_BYTES + 10)) + '"}'
-    resp_413 = client.post(
+    # Large valid contract (> 2 MiB) accepted cleanly for real startup OpenAPI specs
+    large_paths = {f"/r{i}": {"get": {"responses": {"200": {"description": "ok"}}}} for i in range(6000)}
+    large_contract = {"openapi": "3.1.0", "paths": large_paths, "x-pad": "x" * (2 * 1024 * 1024)}
+    resp_large = client.post(
         "/v1/contract",
-        content=oversized,
+        json=large_contract,
+        headers=auth,
+    )
+    assert resp_large.status_code == 200
+
+    # Oversized telemetry batch still rejected with 413
+    oversized_telemetry = '{"service":"svc","events":[],"pad":"' + ("x" * (MAX_TELEMETRY_BODY_BYTES + 10)) + '"}'
+    resp_413 = client.post(
+        "/v1/telemetry",
+        content=oversized_telemetry,
         headers={**auth, "Content-Type": "application/json"},
     )
     assert resp_413.status_code == 413

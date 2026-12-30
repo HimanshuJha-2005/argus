@@ -15,6 +15,21 @@ from typing import Any
 from argus_python.config import is_loopback_url
 
 _SEVERITY_RANK = {"LOW": 0, "MEDIUM": 1, "HIGH": 2, "CRITICAL": 3}
+_CONTRACT_DOC_KEYS = frozenset({"description", "summary", "externalDocs", "tags", "example", "examples"})
+
+
+def _compact_openapi_contract(node: Any, *, in_properties: bool = False) -> Any:
+    """Strips OpenAPI doc/example bloat before upload while keeping schema property names."""
+    if isinstance(node, dict):
+        compacted: dict[str, Any] = {}
+        for k, v in node.items():
+            if not in_properties and (k in _CONTRACT_DOC_KEYS or str(k).startswith("x-")):
+                continue
+            compacted[k] = _compact_openapi_contract(v, in_properties=(not in_properties and k == "properties"))
+        return compacted
+    if isinstance(node, list):
+        return [_compact_openapi_contract(item, in_properties=False) for item in node]
+    return node
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -116,6 +131,7 @@ def evaluate_gate(
     fail_on_shadow: bool = True,
     fail_on_drift: bool = True,
     fail_on_incomplete: bool = True,
+    fail_on_truncated: bool = False,
     policy: dict[str, Any] | None = None,
 ) -> int:
     """Returns 0 if clean, 1 if any security or contract violation is present."""
@@ -131,6 +147,7 @@ def evaluate_gate(
     suppressed_count = len(alerts) - len(filtered_alerts)
 
     failures: list[str] = []
+    warnings: list[str] = []
     if filtered_alerts:
         failures.append(f"{len(filtered_alerts)} secret/PII leak alert(s) detected")
     if fail_on_shadow and shadow_count > 0:
@@ -140,10 +157,16 @@ def evaluate_gate(
             failures.append(f"{dropped_count} telemetry event(s) dropped in sensor ring buffer")
         if export_failed_count > 0:
             failures.append(f"{export_failed_count} telemetry event(s) failed export to Collector")
-        if incomplete_count > 0:
-            failures.append(f"{incomplete_count} payload inspection(s) were truncated or incomplete")
         if endpoint_drops_count > 0:
             failures.append(f"{endpoint_drops_count} event(s) dropped due to Collector endpoint table cap")
+    if incomplete_count > 0:
+        if fail_on_incomplete and fail_on_truncated:
+            failures.append(f"{incomplete_count} payload inspection(s) were truncated or incomplete")
+        else:
+            warnings.append(
+                f"{incomplete_count} payload inspection(s) exceeded 64 KB capture cap "
+                "(scanned prefix only; pass --strict-incomplete to fail)"
+            )
     if fail_on_drift and drift_count > 0:
         failures.append(f"{drift_count} endpoint(s) with OpenAPI contract drift")
         for ep in endpoints:
@@ -156,6 +179,8 @@ def evaluate_gate(
         print(_c("1;31", "[ARGUS CI GATE] FAILED:"))
         for reason in failures:
             print(f"  - {reason}")
+        for warning in warnings:
+            print(_c("33", f"  - [WARNING] {warning}"))
         if suppressed_count > 0:
             print(f"  (suppressed {suppressed_count} alert(s) by policy)")
         return 1
@@ -168,6 +193,8 @@ def evaluate_gate(
             f"0 leaks, 0 shadow endpoints, 0 contract drift.{suffix}",
         )
     )
+    for warning in warnings:
+        print(_c("33", f"  - [WARNING] {warning}"))
     return 0
 
 
@@ -181,12 +208,13 @@ def run_gate(
     reset: bool = False,
     min_severity: str | None = None,
     policy_path: Path | None = None,
+    strict_incomplete: bool = False,
 ) -> int:
     base = collector_url.rstrip("/")
     if reset:
         http_json(f"{base}/v1/reset", method="POST", body={})
     if contract is not None:
-        contract_data = json.loads(contract.read_text(encoding="utf-8"))
+        contract_data = _compact_openapi_contract(json.loads(contract.read_text(encoding="utf-8")))
         http_json(f"{base}/v1/contract", method="POST", body=contract_data)
 
     qs = service_query(service)
@@ -198,5 +226,6 @@ def run_gate(
         alerts=alerts,
         fail_on_shadow=not allow_shadow,
         fail_on_drift=not allow_drift,
+        fail_on_truncated=strict_incomplete,
         policy=policy,
     )

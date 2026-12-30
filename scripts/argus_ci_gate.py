@@ -28,6 +28,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--reset", action="store_true", help="Reset Collector state before running gate")
     parser.add_argument("--allow-shadow", action="store_true", help="Do not fail on shadow endpoints")
     parser.add_argument("--allow-drift", action="store_true", help="Do not fail on contract drift")
+    parser.add_argument("--strict-incomplete", action="store_true", help="Fail gate if any payload exceeded the 64 KB inspection cap")
     args = parser.parse_args(argv)
 
     return run_gate(
@@ -39,6 +40,7 @@ def main(argv: list[str] | None = None) -> int:
         reset=args.reset,
         min_severity=args.min_severity,
         policy_path=args.policy,
+        strict_incomplete=args.strict_incomplete,
     )
 
 

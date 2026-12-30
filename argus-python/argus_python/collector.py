@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from argus_python.config import FRAMEWORK_DOC_PATHS
 from argus_python.scanners.inspector import PayloadInspector
 from argus_python.schema import SchemaAccumulator
 
@@ -30,7 +31,6 @@ MAX_ACCUMULATORS_PER_ENDPOINT = 32
 MAX_DURATION_NANOS = 86_400_000_000_000  # 24h in ns; prevents IEEE-754 float OverflowError
 MAX_ALERTS = 200
 MAX_REF_DEPTH = 32
-MAX_CONTRACT_BODY_BYTES = 2 * 1024 * 1024
 MAX_TELEMETRY_BODY_BYTES = 32 * 1024 * 1024
 _ALLOWED_ORIGINS = frozenset(
     {
@@ -610,6 +610,8 @@ class CollectorState:
     ) -> tuple[bool, bool, list[str]]:
         if not contract:
             return False, False, []
+        if snap["http_method"] == "GET" and snap["route_template"] in FRAMEWORK_DOC_PATHS:
+            return False, False, []
         path_spec = cls._resolve_path_spec(contract, snap["route_template"])
         method_key = snap["http_method"].lower()
         if not isinstance(path_spec, dict) or method_key not in path_spec:
@@ -930,9 +932,7 @@ def create_collector_app(
                 if request.url.path == "/v1/reset" and ct and ct != "application/json":
                     return JSONResponse(status_code=415, content={"detail": "Unsupported Media Type"})
                 max_body = (
-                    MAX_CONTRACT_BODY_BYTES
-                    if request.url.path == "/v1/contract"
-                    else MAX_TELEMETRY_BODY_BYTES
+                    MAX_TELEMETRY_BODY_BYTES
                     if request.url.path == "/v1/telemetry"
                     else 0
                 )

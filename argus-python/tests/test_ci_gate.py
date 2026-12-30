@@ -159,3 +159,125 @@ def test_ci_gate_applies_min_severity_and_ignore_policy():
         }
     ]
     assert gate.evaluate_gate(topology=topo, alerts=leak_alerts, policy=policy) == 1
+
+
+def test_ci_gate_compacts_contract_bloat_and_preserves_schema_properties(tmp_path: Path, monkeypatch):
+    import json
+    from argus_python import gate
+
+    contract_file = tmp_path / "openapi.json"
+    contract_file.write_text(
+        json.dumps(
+            {
+                "openapi": "3.1.0",
+                "tags": [{"name": "chat"}],
+                "externalDocs": {"url": "https://example.com"},
+                "x-custom": "drop-me",
+                "paths": {
+                    "/items": {
+                        "get": {
+                            "summary": "Verbose summary",
+                            "description": "Long markdown docs " * 100,
+                            "responses": {
+                                "200": {
+                                    "description": "OK",
+                                    "content": {
+                                        "application/json": {
+                                            "example": {"summary": "ex"},
+                                            "schema": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "summary": {"type": "string", "description": "User summary field"},
+                                                    "description": {"type": "string", "examples": ["desc"]},
+                                                },
+                                                "required": ["summary", "description"],
+                                            },
+                                        }
+                                    },
+                                }
+                            },
+                        }
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    posted: list[dict] = []
+
+    def fake_http_json(url: str, *, method: str = "GET", body=None):
+        if url.endswith("/v1/contract"):
+            posted.append(body)
+            return {"status": "contract_loaded"}
+        if "/v1/topology" in url:
+            return {"kpis": {"shadow_endpoints": 0}, "endpoints": []}
+        if "/v1/alerts" in url:
+            return {"alerts": []}
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(gate, "http_json", fake_http_json)
+    assert gate.run_gate(contract=contract_file) == 0
+    assert len(posted) == 1
+    sent = posted[0]
+    assert "tags" not in sent
+    assert "externalDocs" not in sent
+    assert "x-custom" not in sent
+    op = sent["paths"]["/items"]["get"]
+    assert "summary" not in op
+    assert "description" not in op
+    media = op["responses"]["200"]["content"]["application/json"]
+    assert "example" not in media
+    props = media["schema"]["properties"]
+    assert "summary" in props
+    assert "description" in props
+    assert "description" not in props["summary"]
+    assert "examples" not in props["description"]
+
+
+def test_ci_gate_does_not_flag_framework_openapi_meta_routes_as_shadow():
+    gate = _load_gate_module()
+    state = CollectorState()
+    app = create_collector_app(state)
+    client = TestClient(app)
+
+    for path in ("/openapi.json", "/docs", "/redoc"):
+        ev = TelemetryEvent.create(
+            http_method="GET",
+            route_template=path,
+            path=path,
+            response_status=200,
+            duration_nanos=500_000,
+        )
+        client.post("/v1/telemetry", json={"service": "svc", "runtime": "python", "events": [ev.to_wire_dict()]})
+
+    client.post(
+        "/v1/contract",
+        json={
+            "openapi": "3.1.0",
+            "paths": {"/health": {"get": {"responses": {"200": {"description": "OK"}}}}},
+        },
+    )
+
+    code = gate.evaluate_gate(
+        topology=client.get("/v1/topology?service=svc").json(),
+        alerts=client.get("/v1/alerts?service=svc").json()["alerts"],
+    )
+    assert code == 0
+
+    # Real undocumented endpoints are still flagged as Shadow Endpoints
+    shadow_ev = TelemetryEvent.create(
+        http_method="GET",
+        route_template="/actuator/health",
+        path="/actuator/health",
+        response_status=200,
+        duration_nanos=100_000,
+    )
+    client.post("/v1/telemetry", json={"service": "svc", "runtime": "python", "events": [shadow_ev.to_wire_dict()]})
+    assert (
+        gate.evaluate_gate(
+            topology=client.get("/v1/topology?service=svc").json(),
+            alerts=client.get("/v1/alerts?service=svc").json()["alerts"],
+        )
+        == 1
+    )
