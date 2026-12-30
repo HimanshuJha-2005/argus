@@ -407,3 +407,77 @@ async def test_extracts_nested_api_router_prefixed_route_templates():
         "/api/users/login",
         "/api/users/{slug}",
     ]
+
+
+@pytest.mark.asyncio
+async def test_preserves_path_for_non_404_when_inner_middleware_clones_scope():
+    buf = TelemetryBuffer(capacity=64)
+    inner = FastAPI()
+
+    @inner.get("/real-endpoint")
+    async def real_ep():
+        return {"ok": True}
+
+    class ScopeCloningInnerMiddleware:
+        def __init__(self, app):
+            self.app = app
+
+        async def __call__(self, scope, receive, send):
+            if scope.get("type") == "http" and scope.get("path") == "/slash-redirect":
+                await send({"type": "http.response.start", "status": 307, "headers": [(b"location", b"/real-endpoint")]})
+                await send({"type": "http.response.body", "body": b""})
+                return
+            await self.app(dict(scope), receive, send)
+
+    wrapped = ArgusASGIMiddleware(
+        ScopeCloningInnerMiddleware(inner),
+        buffer=buf,
+        enable_exporter=False,
+    )
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=wrapped), base_url="http://test") as client:
+        r_ok = await client.get("/real-endpoint")
+        r_redir = await client.get("/slash-redirect", follow_redirects=False)
+        r_miss = await client.get("/missing/404-scan")
+
+    assert r_ok.status_code == 200
+    assert r_redir.status_code == 307
+    assert r_miss.status_code == 404
+
+    events = buf.drain_to(10)
+    assert [e.route_template for e in events] == [
+        "/real-endpoint",
+        "/slash-redirect",
+        "/_unmatched",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_skips_response_truncation_flag_for_large_openapi_meta_route():
+    from argus_python.telemetry import MAX_PAYLOAD_BYTES
+
+    buf = TelemetryBuffer(capacity=64)
+    app = FastAPI(openapi_url=None)
+    big_payload = {"pad": "x" * (MAX_PAYLOAD_BYTES + 2048)}
+
+    @app.get("/openapi.json", include_in_schema=False)
+    async def openapi_spec():
+        return big_payload
+
+    @app.get("/api/big")
+    async def api_big():
+        return big_payload
+
+    wrapped = ArgusASGIMiddleware(app, buffer=buf, enable_exporter=False)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=wrapped), base_url="http://test") as client:
+        r_spec = await client.get("/openapi.json")
+        r_api = await client.get("/api/big")
+
+    assert r_spec.status_code == 200
+    assert r_api.status_code == 200
+
+    events = buf.drain_to(10)
+    assert [e.route_template for e in events] == ["/openapi.json", "/api/big"]
+    assert events[0].payload_truncated is False
+    assert events[0].response_payload == b""
+    assert events[1].payload_truncated is True

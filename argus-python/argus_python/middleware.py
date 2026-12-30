@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass, is_dataclass
 from typing import Any, Awaitable, Callable
 
 from argus_python.buffer import TelemetryBuffer
-from argus_python.config import DEFAULT_COLLECTOR_URL, SensorConfig
+from argus_python.config import DEFAULT_COLLECTOR_URL, FRAMEWORK_DOC_PATHS, SensorConfig
 from argus_python.exporter import CircuitBreaker, LoopbackExporter
 from argus_python.privacy import (
     PrivacyPolicy,
@@ -36,7 +36,7 @@ class SensorStats:
     buffer_dropped_total: int
 
 
-def _extract_route_template(scope: dict[str, Any]) -> str:
+def _extract_route_template(scope: dict[str, Any], *, status_code: int = 200) -> str:
     raw_path = str(scope.get("path") or "/unknown")
     template: str | None = None
 
@@ -73,7 +73,9 @@ def _extract_route_template(scope: dict[str, Any]) -> str:
             base = root_path.rstrip("/")
             return f"{base}{template}"
         return template
-    return "/_unmatched"
+    if status_code == 404:
+        return "/_unmatched"
+    return raw_path or "/_unmatched"
 
 
 def _extract_auth_context(scope: dict[str, Any]) -> tuple[str, tuple[str, ...]]:
@@ -272,7 +274,11 @@ class ArgusASGIMiddleware:
         capture_req = self._privacy.capture_request_body and not (
             self._privacy.skip_binary_bodies and should_skip_body(raw_req_headers)
         )
-        capture_resp_allowed = self._privacy.capture_response_body
+        is_framework_doc = (
+            str(scope.get("method") or "GET").upper() == "GET"
+            and str(scope.get("path") or "") in FRAMEWORK_DOC_PATHS
+        )
+        capture_resp_allowed = self._privacy.capture_response_body and not is_framework_doc
         capture_resp = capture_resp_allowed
 
         req_single = b""
@@ -361,7 +367,7 @@ class ArgusASGIMiddleware:
                         key=self._privacy.pseudonym_key,
                     )
 
-                route_template = _extract_route_template(scope)
+                route_template = _extract_route_template(scope, status_code=status_code)
                 literal_path = (
                     str(scope.get("path") or "/unknown")
                     if self._privacy.capture_literal_path

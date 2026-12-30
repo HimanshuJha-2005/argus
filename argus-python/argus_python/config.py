@@ -16,6 +16,17 @@ DEFAULT_COLLECTOR_URL = "http://127.0.0.1:4319/v1/telemetry"
 DEFAULT_BUFFER_CAPACITY = 16_384
 DEFAULT_MAX_BUFFER_BYTES = 64 * 1024 * 1024  # 64 MiB cap prevents 2 GiB worst-case memory spikes
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+FRAMEWORK_DOC_PATHS = frozenset(
+    {
+        "/openapi.json",
+        "/docs",
+        "/docs/oauth2-redirect",
+        "/redoc",
+        "/v3/api-docs",
+        "/v3/api-docs.yaml",
+        "/swagger-ui.html",
+    }
+)
 
 
 def is_loopback_url(url: str) -> bool:
