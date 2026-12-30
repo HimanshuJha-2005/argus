@@ -15,8 +15,13 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.PrintWriter;
 import java.io.Writer;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
 import java.nio.charset.Charset;
+import java.nio.charset.CharsetEncoder;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 
 /**
  * Non-blocking Servlet request and response tee wrappers with adaptive L1 (256 KB) / L2 (2 MB) bounds.
@@ -28,6 +33,32 @@ public final class ArgusPayloadWrappers {
     public static final int MAX_PAYLOAD_BYTES = 2_097_152;
 
     private ArgusPayloadWrappers() {}
+
+    static boolean shouldSkipBody(String contentType, String contentEncoding) {
+        if (contentEncoding != null && !contentEncoding.isBlank()) {
+            String enc = contentEncoding.trim().toLowerCase(Locale.ROOT);
+            if (!enc.equals("identity")) {
+                return true;
+            }
+        }
+        if (contentType == null || contentType.isBlank()) {
+            return false;
+        }
+        String media = contentType.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
+        if (media.startsWith("image/")
+                || media.startsWith("audio/")
+                || media.startsWith("video/")
+                || media.startsWith("font/")) {
+            return true;
+        }
+        return media.equals("application/octet-stream")
+                || media.equals("application/pdf")
+                || media.equals("application/zip")
+                || media.equals("application/gzip")
+                || media.equals("application/x-tar")
+                || media.equals("application/x-protobuf")
+                || media.equals("multipart/form-data");
+    }
 
     static final class BoundedCaptureBuffer {
         private final ByteArrayOutputStream buffer = new ByteArrayOutputStream(256);
@@ -112,11 +143,12 @@ public final class ArgusPayloadWrappers {
                 return wrappedStream;
             }
             ServletInputStream delegate = super.getInputStream();
+            final boolean skip = shouldSkipBody(getContentType(), getHeader("Content-Encoding"));
             wrappedStream = new ServletInputStream() {
                 @Override
                 public int read() throws IOException {
                     int b = delegate.read();
-                    if (b != -1) {
+                    if (!skip && b != -1) {
                         capture.append(b);
                     }
                     return b;
@@ -125,7 +157,7 @@ public final class ArgusPayloadWrappers {
                 @Override
                 public int read(byte[] b, int off, int len) throws IOException {
                     int read = delegate.read(b, off, len);
-                    if (read > 0) {
+                    if (!skip && read > 0) {
                         capture.append(b, off, read);
                     }
                     return read;
@@ -199,13 +231,17 @@ public final class ArgusPayloadWrappers {
             wrappedStream = new ServletOutputStream() {
                 @Override
                 public void write(int b) throws IOException {
-                    capture.append(b);
+                    if (!shouldSkipBody(getContentType(), getHeader("Content-Encoding"))) {
+                        capture.append(b);
+                    }
                     delegate.write(b);
                 }
 
                 @Override
                 public void write(byte[] b, int off, int len) throws IOException {
-                    capture.append(b, off, len);
+                    if (!shouldSkipBody(getContentType(), getHeader("Content-Encoding"))) {
+                        capture.append(b, off, len);
+                    }
                     delegate.write(b, off, len);
                 }
 
@@ -232,37 +268,94 @@ public final class ArgusPayloadWrappers {
             return wrappedStream;
         }
 
+        private CharsetEncoder activeEncoder;
+        private Charset activeCharset;
+        private char pendingHighSurrogate = 0;
+
+        private Charset resolveCaptureCharset() {
+            String encoding = getCharacterEncoding();
+            if (encoding != null && !encoding.isBlank()) {
+                try {
+                    return Charset.forName(encoding);
+                } catch (Exception ignored) {
+                }
+            }
+            return StandardCharsets.UTF_8;
+        }
+
+        private void encodeChunk(char[] cbuf, int off, int len, boolean flushEnd) {
+            if (shouldSkipBody(getContentType(), getHeader("Content-Encoding"))) {
+                return;
+            }
+            Charset desired = resolveCaptureCharset();
+            if (activeEncoder == null || !desired.equals(activeCharset)) {
+                activeCharset = desired;
+                activeEncoder = desired.newEncoder()
+                        .onMalformedInput(CodingErrorAction.REPLACE)
+                        .onUnmappableCharacter(CodingErrorAction.REPLACE);
+            }
+            char[] src = cbuf;
+            int srcOff = off;
+            int srcLen = len;
+            if (pendingHighSurrogate != 0 && len > 0) {
+                char[] combined = new char[len + 1];
+                combined[0] = pendingHighSurrogate;
+                System.arraycopy(cbuf, off, combined, 1, len);
+                pendingHighSurrogate = 0;
+                src = combined;
+                srcOff = 0;
+                srcLen = combined.length;
+            }
+            if (!flushEnd && srcLen > 0 && Character.isHighSurrogate(src[srcOff + srcLen - 1])) {
+                pendingHighSurrogate = src[srcOff + srcLen - 1];
+                srcLen -= 1;
+            }
+            if (srcLen > 0) {
+                CharBuffer cb = CharBuffer.wrap(src, srcOff, srcLen);
+                ByteBuffer bb = ByteBuffer.allocate(Math.max(64, (int) Math.ceil(srcLen * activeEncoder.maxBytesPerChar()) + 8));
+                activeEncoder.encode(cb, bb, flushEnd);
+                if (flushEnd) {
+                    activeEncoder.flush(bb);
+                }
+                bb.flip();
+                if (bb.hasRemaining()) {
+                    capture.append(bb.array(), bb.arrayOffset() + bb.position(), bb.remaining());
+                }
+            } else if (flushEnd && pendingHighSurrogate != 0) {
+                CharBuffer cb = CharBuffer.wrap(new char[]{pendingHighSurrogate});
+                pendingHighSurrogate = 0;
+                ByteBuffer bb = ByteBuffer.allocate(16);
+                activeEncoder.encode(cb, bb, true);
+                activeEncoder.flush(bb);
+                bb.flip();
+                if (bb.hasRemaining()) {
+                    capture.append(bb.array(), bb.arrayOffset() + bb.position(), bb.remaining());
+                }
+            }
+        }
+
         @Override
         public PrintWriter getWriter() throws IOException {
             if (wrappedWriter == null) {
                 PrintWriter delegateWriter = super.getWriter();
-                String encoding = getCharacterEncoding();
-                Charset charset = StandardCharsets.UTF_8;
-                if (encoding != null && !encoding.isBlank()) {
-                    try {
-                        charset = Charset.forName(encoding);
-                    } catch (Exception ignored) {
-                        charset = StandardCharsets.UTF_8;
-                    }
-                }
-                final Charset captureCharset = charset;
                 wrappedWriter = new PrintWriter(new Writer() {
                     @Override
                     public void write(char[] cbuf, int off, int len) throws IOException {
                         if (len > 0) {
-                            byte[] encoded = new String(cbuf, off, len).getBytes(captureCharset);
-                            capture.append(encoded, 0, encoded.length);
+                            encodeChunk(cbuf, off, len, false);
                         }
                         delegateWriter.write(cbuf, off, len);
                     }
 
                     @Override
                     public void flush() throws IOException {
+                        encodeChunk(new char[0], 0, 0, true);
                         delegateWriter.flush();
                     }
 
                     @Override
                     public void close() throws IOException {
+                        encodeChunk(new char[0], 0, 0, true);
                         delegateWriter.close();
                     }
                 }, false);
@@ -273,12 +366,16 @@ public final class ArgusPayloadWrappers {
         @Override
         public void resetBuffer() {
             capture.reset();
+            activeEncoder = null;
+            pendingHighSurrogate = 0;
             super.resetBuffer();
         }
 
         @Override
         public void reset() {
             capture.reset();
+            activeEncoder = null;
+            pendingHighSurrogate = 0;
             super.reset();
         }
 

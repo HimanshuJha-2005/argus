@@ -55,4 +55,48 @@ class ArgusAgentTest {
             SensorBridge.reset();
         }
     }
+
+    @Test
+    @DisplayName("Response wrapper skips binary/gzip bodies and preserves split UTF-16 surrogate pairs in getWriter")
+    void shouldSkipBinaryOrGzipAndPreserveSplitSurrogatesInWriter() throws Exception {
+        jakarta.servlet.ServletOutputStream noopOut = new jakarta.servlet.ServletOutputStream() {
+            @Override public boolean isReady() { return true; }
+            @Override public void setWriteListener(jakarta.servlet.WriteListener l) {}
+            @Override public void write(int b) {}
+        };
+        java.io.StringWriter sinkWriter = new java.io.StringWriter();
+        java.io.PrintWriter delegateWriter = new java.io.PrintWriter(sinkWriter);
+
+        jakarta.servlet.http.HttpServletResponse binaryResp = (jakarta.servlet.http.HttpServletResponse) java.lang.reflect.Proxy.newProxyInstance(
+                ArgusAgentTest.class.getClassLoader(),
+                new Class<?>[]{jakarta.servlet.http.HttpServletResponse.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getContentType" -> "image/png";
+                    case "getOutputStream" -> noopOut;
+                    case "getHeader" -> null;
+                    default -> null;
+                }
+        );
+        ArgusPayloadWrappers.ArgusResponseWrapper binWrapper = new ArgusPayloadWrappers.ArgusResponseWrapper(binaryResp);
+        binWrapper.getOutputStream().write(new byte[]{1, 2, 3, 4});
+        assertThat(binWrapper.capturedBytes()).isEmpty();
+
+        jakarta.servlet.http.HttpServletResponse textResp = (jakarta.servlet.http.HttpServletResponse) java.lang.reflect.Proxy.newProxyInstance(
+                ArgusAgentTest.class.getClassLoader(),
+                new Class<?>[]{jakarta.servlet.http.HttpServletResponse.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getContentType" -> "application/json; charset=UTF-8";
+                    case "getCharacterEncoding" -> "UTF-8";
+                    case "getWriter" -> delegateWriter;
+                    case "getHeader" -> null;
+                    default -> null;
+                }
+        );
+        ArgusPayloadWrappers.ArgusResponseWrapper txtWrapper = new ArgusPayloadWrappers.ArgusResponseWrapper(textResp);
+        String rocket = "🚀";
+        txtWrapper.getWriter().write(new char[]{rocket.charAt(0)}, 0, 1);
+        txtWrapper.getWriter().write(new char[]{rocket.charAt(1)}, 0, 1);
+        txtWrapper.getWriter().flush();
+        assertThat(new String(txtWrapper.capturedBytes(), java.nio.charset.StandardCharsets.UTF_8)).isEqualTo("🚀");
+    }
 }
