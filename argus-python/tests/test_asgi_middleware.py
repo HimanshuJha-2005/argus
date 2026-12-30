@@ -23,7 +23,11 @@ def _make_app(buffer: TelemetryBuffer) -> FastAPI:
 
     @app.get("/api/v1/oversized")
     async def oversized():
-        return JSONResponse({"blob": "x" * 70_000})
+        return JSONResponse({"blob": "x" * 2_200_000})
+
+    @app.get("/api/v1/medium")
+    async def medium():
+        return JSONResponse({"blob": "x" * 100_000})
 
     app.add_middleware(ArgusASGIMiddleware, buffer=buffer, enable_exporter=False)
     return app
@@ -96,19 +100,51 @@ async def test_captures_post_request_payload():
 
 
 @pytest.mark.asyncio
-async def test_caps_payload_at_64kb_and_sets_truncated_flag():
+async def test_caps_payload_at_l2_and_downgrades_to_l1_under_pressure():
     buf = TelemetryBuffer(capacity=64)
     app = _make_app(buf)
     transport = httpx.ASGITransport(app=app)
 
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        res = await client.get("/api/v1/oversized")
+        res_med = await client.get("/api/v1/medium")
+        res_big = await client.get("/api/v1/oversized")
 
-    assert res.status_code == 200
+    assert res_med.status_code == 200
+    assert res_big.status_code == 200
     events = buf.drain_to(10)
-    assert len(events) == 1
-    assert len(events[0].response_payload) == 65_536
-    assert events[0].payload_truncated is True
+    assert len(events) == 2
+    assert len(events[0].response_payload) > 65_536
+    assert events[0].payload_truncated is False
+    assert len(events[1].response_payload) == 2_097_152
+    assert events[1].payload_truncated is True
+
+    # Under >= 50% ring-buffer byte pressure, sensor falls back to L1 (256 KB)
+    from argus_python.telemetry import TelemetryEvent
+
+    pressured_buf = TelemetryBuffer(capacity=64, max_bytes=2 * 1024 * 1024)
+    pressured_buf.offer(
+        TelemetryEvent.create(
+            http_method="GET",
+            route_template="/seed",
+            path="/seed",
+            response_status=200,
+            duration_nanos=1,
+            response_payload=b"p" * (1_100_000),
+        )
+    )
+    pressured_app = FastAPI()
+
+    @pressured_app.get("/api/v1/half-mb")
+    async def half_mb():
+        return JSONResponse({"blob": "x" * 524_288})
+
+    pressured_app.add_middleware(ArgusASGIMiddleware, buffer=pressured_buf, enable_exporter=False)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=pressured_app), base_url="http://test") as client:
+        res_l1 = await client.get("/api/v1/half-mb")
+    assert res_l1.status_code == 200
+    drained = pressured_buf.drain_to(10)
+    assert len(drained[1].response_payload) == 262_144
+    assert drained[1].payload_truncated is True
 
 
 @pytest.mark.asyncio

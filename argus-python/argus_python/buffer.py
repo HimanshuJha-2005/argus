@@ -88,17 +88,33 @@ class TelemetryBuffer(Generic[T]):
         finally:
             self._lock.release()
 
-    def drain_to(self, max_elements: int) -> list[T]:
-        """Drains up to max_elements in FIFO order."""
+    def drain_to(self, max_elements: int, *, max_batch_bytes: int | None = None) -> list[T]:
+        """Drains up to max_elements in FIFO order, optionally capping batch byte weight."""
         if max_elements <= 0:
             return []
         drained: list[T] = []
+        batch_bytes = 0
         with self._lock:
             while self._entries and len(drained) < max_elements:
+                _, next_bytes = self._entries[0]
+                if (
+                    max_batch_bytes is not None
+                    and drained
+                    and (batch_bytes + next_bytes) > max_batch_bytes
+                ):
+                    break
                 item, item_bytes = self._entries.popleft()
                 self._current_bytes = max(0, self._current_bytes - item_bytes)
+                batch_bytes += item_bytes
                 drained.append(item)
         return drained
+
+    def is_under_byte_pressure(self) -> bool:
+        """Returns True when buffered bytes reach at least 50% of max_bytes budget."""
+        if self._max_bytes is None:
+            return False
+        with self._lock:
+            return self._current_bytes >= (self._max_bytes // 2)
 
     def clear(self) -> int:
         """Clears all buffered items and resets current_bytes, returning removed count."""

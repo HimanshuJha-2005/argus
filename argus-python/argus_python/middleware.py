@@ -160,6 +160,7 @@ class ArgusASGIMiddleware:
 
         self._privacy = resolved_privacy
         self._max_payload_bytes = min(self.config.max_payload_bytes, MAX_PAYLOAD_BYTES)
+        self._l1_payload_bytes = min(self._max_payload_bytes, self.config.l1_payload_bytes)
         self._enable_exporter = resolved_enable
         self.buffer = buffer or TelemetryBuffer(
             capacity=self.config.buffer_capacity,
@@ -185,6 +186,11 @@ class ArgusASGIMiddleware:
         self._sensor_errors_suppressed = 0
         self._lifespan_started = False
         self._lifespan_stopped = False
+
+    def _active_capture_limit(self) -> int:
+        if self.buffer.is_under_byte_pressure():
+            return self._l1_payload_bytes
+        return self._max_payload_bytes
 
     def get_stats(self) -> SensorStats:
         """Returns a point-in-time operational snapshot of the Runtime Sensor."""
@@ -290,7 +296,15 @@ class ArgusASGIMiddleware:
         response_started = False
         saw_disconnect = False
         resp_headers_raw: Any = ()
-        max_bytes = self._max_payload_bytes
+        l1_bytes = self._l1_payload_bytes
+        max_bytes = self._active_capture_limit()
+
+        def _chunk_limit(cur_len: int) -> int:
+            nonlocal max_bytes
+            if cur_len >= l1_bytes:
+                max_bytes = min(max_bytes, self._active_capture_limit())
+                return max(cur_len, max_bytes)
+            return max_bytes
 
         async def wrapped_receive() -> dict[str, Any]:
             nonlocal truncated, saw_disconnect, req_single, req_chunks
@@ -303,8 +317,9 @@ class ArgusASGIMiddleware:
                     elif capture_req and msg_type == "http.request":
                         body = message.get("body")
                         if body and isinstance(body, (bytes, bytearray, memoryview)):
+                            cur_len = len(req_chunks) if req_chunks is not None else len(req_single)
                             req_single, req_chunks, req_trunc = _append_payload_chunk(
-                                req_single, req_chunks, body, max_bytes
+                                req_single, req_chunks, body, _chunk_limit(cur_len)
                             )
                             if req_trunc:
                                 truncated = True
@@ -329,8 +344,9 @@ class ArgusASGIMiddleware:
                     elif capture_resp and msg_type == "http.response.body":
                         body = message.get("body")
                         if body and isinstance(body, (bytes, bytearray, memoryview)):
+                            cur_len = len(resp_chunks) if resp_chunks is not None else len(resp_single)
                             resp_single, resp_chunks, resp_trunc = _append_payload_chunk(
-                                resp_single, resp_chunks, body, max_bytes
+                                resp_single, resp_chunks, body, _chunk_limit(cur_len)
                             )
                             if resp_trunc:
                                 truncated = True

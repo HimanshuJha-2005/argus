@@ -22,7 +22,7 @@ from argus_python.scanners.inspector import PayloadInspector
 from argus_python.schema import SchemaAccumulator
 
 MAX_BATCH_EVENTS = 1000
-MAX_B64_CHARS = 131_072
+MAX_B64_CHARS = 2_800_000
 MAX_ENDPOINTS = 2048
 MAX_PRODUCERS = 256
 MAX_LABELS_PER_ENDPOINT = 256

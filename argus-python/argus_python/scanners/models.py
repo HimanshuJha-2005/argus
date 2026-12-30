@@ -38,7 +38,7 @@ class InspectionPolicy:
     scan_entropy: bool = True
     infer_schema: bool = True
     min_entropy: float = 4.3
-    max_inspect_bytes: int = 65_536
+    max_inspect_bytes: int = 2 * 1024 * 1024
     max_findings: int = 100
     max_schema_depth: int = 32
     deduplicate: bool = True

@@ -168,7 +168,7 @@ def test_collector_surfaces_inspection_truncation_and_suppression_on_alerts():
     app = create_collector_app(state)
     client = TestClient(app)
 
-    huge_prefix = "x" * 70_000
+    huge_prefix = "x" * 2_200_000
     dummy_stripe = "sk" + "_live_dummy_test_sample_token_998124"
     payload = (dummy_stripe + " " + huge_prefix).encode("utf-8")
 

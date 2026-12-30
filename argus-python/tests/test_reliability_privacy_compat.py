@@ -257,12 +257,12 @@ async def test_streaming_mid_body_exception_and_large_multibyte_body():
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=sensor), base_url="http://test") as client:
         with pytest.raises(RuntimeError, match="stream aborted"):
             await client.get("/stream-fail")
-        r = await client.post("/huge", content=("🚀" * 30_000).encode("utf-8"))
+        r = await client.post("/huge", content=("🚀" * 600_000).encode("utf-8"))
         assert r.status_code == 200
 
     events = sensor.buffer.drain_to(10)
     assert len(events) == 2
     assert events[0].response_status == 200
     assert events[0].response_payload == b'{"chunk":1}'
-    assert len(events[1].request_payload) == 65_536
+    assert len(events[1].request_payload) == 2_097_152
     assert events[1].payload_truncated is True

@@ -9,7 +9,9 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping
 
-MAX_PAYLOAD_BYTES = 65_536
+L1_PAYLOAD_BYTES = 256 * 1024
+L2_PAYLOAD_BYTES = 2 * 1024 * 1024
+MAX_PAYLOAD_BYTES = L2_PAYLOAD_BYTES
 _STANDARD_METHODS = frozenset({"GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"})
 
 
@@ -30,7 +32,7 @@ def truncate_payload(
     *,
     max_bytes: int = MAX_PAYLOAD_BYTES,
 ) -> tuple[bytes, bool]:
-    """Caps a payload at max_bytes (default 64 KB) without raising or blocking."""
+    """Caps a payload at max_bytes (default 2 MB L2 ceiling) without raising or blocking."""
     if max_bytes < 0 or max_bytes > MAX_PAYLOAD_BYTES:
         raise ValueError(f"max_bytes must be between 0 and {MAX_PAYLOAD_BYTES}: {max_bytes}")
     raw = payload if type(payload) is bytes else _coerce_bytes(payload)

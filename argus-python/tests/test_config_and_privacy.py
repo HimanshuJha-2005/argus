@@ -8,7 +8,8 @@ def test_sensor_config_validates_loopback_and_limits():
     cfg = SensorConfig()
     assert cfg.collector_url == "http://127.0.0.1:4319/v1/telemetry"
     assert cfg.buffer_capacity == 16_384
-    assert cfg.max_payload_bytes == 65_536
+    assert cfg.l1_payload_bytes == 262_144
+    assert cfg.max_payload_bytes == 2_097_152
     assert cfg.flush_interval_seconds == pytest.approx(0.10)
 
     with pytest.raises(ValueError, match="loopback"):
@@ -24,7 +25,7 @@ def test_sensor_config_validates_loopback_and_limits():
         SensorConfig(buffer_capacity=100)
 
     with pytest.raises(ValueError, match="max_payload_bytes"):
-        SensorConfig(max_payload_bytes=70_000)
+        SensorConfig(max_payload_bytes=2_200_000)
 
 
 def test_sensor_config_from_env_parses_values():

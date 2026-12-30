@@ -244,7 +244,7 @@ class LoopbackExporter:
         if not self._breaker.allow_request():
             return False
 
-        batch = self._buffer.drain_to(self._batch_size)
+        batch = self._buffer.drain_to(self._batch_size, max_batch_bytes=16 * 1024 * 1024)
         if not batch:
             return True
 

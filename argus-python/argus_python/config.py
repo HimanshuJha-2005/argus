@@ -10,7 +10,7 @@ from typing import Mapping
 from urllib.parse import urlparse
 
 from argus_python.privacy import PrivacyPolicy
-from argus_python.telemetry import MAX_PAYLOAD_BYTES
+from argus_python.telemetry import L1_PAYLOAD_BYTES, MAX_PAYLOAD_BYTES
 
 DEFAULT_COLLECTOR_URL = "http://127.0.0.1:4319/v1/telemetry"
 DEFAULT_BUFFER_CAPACITY = 16_384
@@ -59,6 +59,7 @@ class SensorConfig:
     uds_path: str | None = None
     buffer_capacity: int = DEFAULT_BUFFER_CAPACITY
     max_buffer_bytes: int | None = DEFAULT_MAX_BUFFER_BYTES
+    l1_payload_bytes: int = L1_PAYLOAD_BYTES
     max_payload_bytes: int = MAX_PAYLOAD_BYTES
     batch_size: int = 100
     flush_interval_seconds: float = 0.10
@@ -82,6 +83,10 @@ class SensorConfig:
             raise ValueError(f"buffer_capacity must be a positive power of two: {self.buffer_capacity}")
         if self.max_buffer_bytes is not None and self.max_buffer_bytes <= 0:
             raise ValueError(f"max_buffer_bytes must be positive or None: {self.max_buffer_bytes}")
+        if self.l1_payload_bytes <= 0 or self.l1_payload_bytes > MAX_PAYLOAD_BYTES:
+            raise ValueError(
+                f"l1_payload_bytes must be between 1 and {MAX_PAYLOAD_BYTES}: {self.l1_payload_bytes}"
+            )
         if self.max_payload_bytes <= 0 or self.max_payload_bytes > MAX_PAYLOAD_BYTES:
             raise ValueError(
                 f"max_payload_bytes must be between 1 and {MAX_PAYLOAD_BYTES}: {self.max_payload_bytes}"
@@ -123,6 +128,7 @@ class SensorConfig:
             uds_path=source.get("ARGUS_UDS_PATH") or None,
             buffer_capacity=int(source.get("ARGUS_BUFFER_CAPACITY", DEFAULT_BUFFER_CAPACITY)),
             max_buffer_bytes=max_buffer_bytes,
+            l1_payload_bytes=int(source.get("ARGUS_L1_PAYLOAD_BYTES", L1_PAYLOAD_BYTES)),
             max_payload_bytes=int(source.get("ARGUS_MAX_PAYLOAD_BYTES", MAX_PAYLOAD_BYTES)),
             batch_size=int(source.get("ARGUS_BATCH_SIZE", 100)),
             flush_interval_seconds=flush_interval_seconds,

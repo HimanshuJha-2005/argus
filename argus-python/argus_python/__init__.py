@@ -20,7 +20,7 @@ from argus_python.schema import (
     infer_schema_observation,
     merge_json_schemas,
 )
-from argus_python.telemetry import MAX_PAYLOAD_BYTES, TelemetryEvent, truncate_payload
+from argus_python.telemetry import L1_PAYLOAD_BYTES, L2_PAYLOAD_BYTES, MAX_PAYLOAD_BYTES, TelemetryEvent, truncate_payload
 
 __all__ = [
     "ArgusASGIMiddleware",
@@ -32,6 +32,8 @@ __all__ = [
     "FindingCategory",
     "InspectionPolicy",
     "InspectionReport",
+    "L1_PAYLOAD_BYTES",
+    "L2_PAYLOAD_BYTES",
     "LoopbackExporter",
     "MAX_PAYLOAD_BYTES",
     "PayloadInspector",
