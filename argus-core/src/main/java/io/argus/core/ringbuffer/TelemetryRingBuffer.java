@@ -31,6 +31,14 @@ public interface TelemetryRingBuffer<T> {
     int drainTo(Consumer<T> consumer, int maxElements);
 
     /**
+     * Drains up to maxElements while stopping before cumulative byte weight exceeds maxBatchBytes
+     * once at least one element has been drained (negative maxBatchBytes disables byte capping).
+     */
+    default int drainTo(Consumer<T> consumer, int maxElements, long maxBatchBytes) {
+        return drainTo(consumer, maxElements);
+    }
+
+    /**
      * @return current number of items buffered
      */
     int size();

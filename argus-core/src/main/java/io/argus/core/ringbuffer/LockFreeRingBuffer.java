@@ -60,10 +60,15 @@ final class LockFreeRingBuffer<T> implements TelemetryRingBuffer<T> {
             droppedCount.increment();
             return false;
         }
+        long currentTail = tail.get();
+        if (currentTail - head.get() >= capacity) {
+            droppedCount.increment();
+            return false;
+        }
         if (maxBytes > 0 && weight > 0) {
             while (true) {
                 long curBytes = currentBytes.get();
-                if (curBytes + weight > maxBytes) {
+                if (curBytes > maxBytes - weight) {
                     droppedCount.increment();
                     return false;
                 }
@@ -74,7 +79,7 @@ final class LockFreeRingBuffer<T> implements TelemetryRingBuffer<T> {
         }
 
         while (true) {
-            long currentTail = tail.get();
+            currentTail = tail.get();
             long currentHead = head.get();
             long currentSize = currentTail - currentHead;
 
@@ -100,6 +105,11 @@ final class LockFreeRingBuffer<T> implements TelemetryRingBuffer<T> {
 
     @Override
     public int drainTo(Consumer<T> consumer, int maxElements) {
+        return drainTo(consumer, maxElements, -1L);
+    }
+
+    @Override
+    public int drainTo(Consumer<T> consumer, int maxElements, long maxBatchBytes) {
         if (consumer == null) {
             throw new IllegalArgumentException("consumer must not be null");
         }
@@ -108,6 +118,7 @@ final class LockFreeRingBuffer<T> implements TelemetryRingBuffer<T> {
         }
 
         int drained = 0;
+        long batchBytes = 0L;
         while (drained < maxElements) {
             long currentHead = head.get();
             long currentTail = tail.get();
@@ -124,6 +135,9 @@ final class LockFreeRingBuffer<T> implements TelemetryRingBuffer<T> {
             }
 
             int weight = entryWeights[index];
+            if (maxBatchBytes > 0L && drained > 0 && (batchBytes + weight) > maxBatchBytes) {
+                break;
+            }
             entryWeights[index] = 0;
             // Clear entry to avoid memory retention and advance read cursor
             entries.set(index, null);
@@ -131,6 +145,7 @@ final class LockFreeRingBuffer<T> implements TelemetryRingBuffer<T> {
             if (maxBytes > 0 && weight > 0) {
                 currentBytes.addAndGet(-weight);
             }
+            batchBytes += Math.max(0, weight);
             consumer.accept(item);
             drained++;
         }
