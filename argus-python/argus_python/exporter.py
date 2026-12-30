@@ -117,7 +117,9 @@ class LoopbackExporter:
         self._collector_url = collector_url
         self._uds_path = uds_path
         self._service_name = service_name
-        self._producer_id = f"python-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+        self._producer_pid = os.getpid()
+        self._producer_suffix = uuid.uuid4().hex[:8]
+        self._producer_id = f"python-{self._producer_pid}-{self._producer_suffix}"
         self._batch_size = batch_size
         self._flush_interval_seconds = flush_interval_seconds
         self._request_timeout_seconds = request_timeout_seconds
@@ -130,12 +132,29 @@ class LoopbackExporter:
         self._stop_event: asyncio.Event | None = None
         self._client: httpx.AsyncClient | None = None
         self._client_loop: asyncio.AbstractEventLoop | None = None
+        self._flush_lock: asyncio.Lock | None = None
+        self._flush_lock_loop: asyncio.AbstractEventLoop | None = None
 
         self._exported_events_total = 0
         self._export_failed_events_total = 0
         self._export_batches_succeeded = 0
         self._export_batches_failed = 0
         self._last_error_type = ""
+
+    def _current_producer_id(self) -> str:
+        pid = os.getpid()
+        if pid != self._producer_pid:
+            self._producer_pid = pid
+            self._producer_suffix = uuid.uuid4().hex[:8]
+            self._producer_id = f"python-{pid}-{self._producer_suffix}"
+        return self._producer_id
+
+    def _get_flush_lock(self) -> asyncio.Lock:
+        loop = asyncio.get_running_loop()
+        if self._flush_lock is None or self._flush_lock_loop is not loop:
+            self._flush_lock = asyncio.Lock()
+            self._flush_lock_loop = loop
+        return self._flush_lock
 
     def get_stats(self) -> ExporterStats:
         running = self._task is not None and not self._task.done()
@@ -164,7 +183,7 @@ class LoopbackExporter:
             return self._client
 
         transport = self._custom_transport
-        if transport is None and self._uds_path:
+        if transport is None and self._uds_path and os.name != "nt":
             transport = httpx.AsyncHTTPTransport(uds=self._uds_path)
 
         self._client = httpx.AsyncClient(
@@ -209,15 +228,15 @@ class LoopbackExporter:
         self._stop_event = asyncio.Event()
         self._task = loop.create_task(self._run_loop(), name="argus-telemetry-exporter")
 
-    async def stop(self, *, max_shutdown_batches: int | None = None) -> None:
+    async def stop(self, *, max_shutdown_batches: int | None = None, shutdown_timeout_seconds: float = 2.0) -> None:
+        deadline = time.monotonic() + max(0.25, shutdown_timeout_seconds)
         task = self._task
         if self._stop_event is not None:
             self._stop_event.set()
         try:
             if task is not None and not task.done() and self._task_loop is asyncio.get_running_loop():
-                done, _ = await asyncio.wait(
-                    {task}, timeout=max(0.25, self._request_timeout_seconds + 0.1)
-                )
+                wait_s = max(0.1, min(deadline - time.monotonic(), self._request_timeout_seconds + 0.1))
+                done, _ = await asyncio.wait({task}, timeout=wait_s)
                 if not done:
                     task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
@@ -228,7 +247,7 @@ class LoopbackExporter:
                 else max(32, (self._buffer.capacity // self._batch_size) + 1)
             )
             for _ in range(max(0, drain_batches)):
-                if self._buffer.size() == 0 or not await self.flush_once():
+                if self._buffer.size() == 0 or time.monotonic() >= deadline or not await self.flush_once():
                     break
         finally:
             if task is not None and not task.done() and self._task_loop is asyncio.get_running_loop():
@@ -238,70 +257,97 @@ class LoopbackExporter:
             self._task_loop = None
             await self._close_client()
 
-    async def flush_once(self) -> bool:
-        if self._buffer.size() == 0:
-            return True
-        if not self._breaker.allow_request():
-            return False
-
-        batch = self._buffer.drain_to(self._batch_size, max_batch_bytes=16 * 1024 * 1024)
-        if not batch:
-            return True
-
+    def _serialize_batch(self, batch: list[TelemetryEvent]) -> tuple[bytes | None, int, str]:
+        envelope: dict[str, object] = {
+            "service": self._service_name,
+            "runtime": "python-asgi",
+            "producer_id": self._current_producer_id(),
+            "dropped_events_total": self._buffer.dropped_events_total,
+            "export_failed_events_total": self._export_failed_events_total,
+        }
         try:
             payload_bytes = json.dumps(
-                {
-                    "service": self._service_name,
-                    "runtime": "python-asgi",
-                    "producer_id": self._producer_id,
-                    "dropped_events_total": self._buffer.dropped_events_total,
-                    "export_failed_events_total": self._export_failed_events_total,
-                    "events": [event.to_wire_dict() for event in batch],
-                },
+                {**envelope, "events": [event.to_wire_dict() for event in batch]},
                 separators=(",", ":"),
                 ensure_ascii=False,
             ).encode("utf-8")
-        except (ValueError, TypeError, OverflowError) as exc:
-            # A local encoding failure says nothing about Collector availability.
-            self._export_failed_events_total += len(batch)
-            self._export_batches_failed += 1
-            self._last_error_type = type(exc).__name__
-            return False
+            return payload_bytes, len(batch), ""
+        except (UnicodeEncodeError, ValueError, TypeError, OverflowError) as exc:
+            valid_dicts: list[dict[str, object]] = []
+            failed = 0
+            last_err = type(exc).__name__
+            for event in batch:
+                try:
+                    ev_dict = event.to_wire_dict()
+                    json.dumps(ev_dict, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+                    valid_dicts.append(ev_dict)
+                except (UnicodeEncodeError, ValueError, TypeError, OverflowError) as ev_exc:
+                    failed += 1
+                    last_err = type(ev_exc).__name__
+            if failed:
+                self._export_failed_events_total += failed
+            if not valid_dicts:
+                return None, 0, last_err
+            envelope["export_failed_events_total"] = self._export_failed_events_total
+            payload_bytes = json.dumps(
+                {**envelope, "events": valid_dicts},
+                separators=(",", ":"),
+                ensure_ascii=False,
+            ).encode("utf-8")
+            return payload_bytes, len(valid_dicts), ""
 
-        try:
-            client = self._get_or_create_client()
-            headers = dict(_JSON_HEADERS)
-            if self._collector_token:
-                headers["Authorization"] = f"Bearer {self._collector_token}"
-            async with client.stream(
-                "POST",
-                self._collector_url,
-                content=payload_bytes,
-                headers=headers,
-            ) as response:
-                status_code = response.status_code
-            if 200 <= status_code < 300:
-                self._breaker.record_success()
-                self._exported_events_total += len(batch)
-                self._export_batches_succeeded += 1
-                self._last_error_type = ""
+    async def flush_once(self) -> bool:
+        async with self._get_flush_lock():
+            if self._buffer.size() == 0:
                 return True
-            self._breaker.record_failure()
-            self._export_failed_events_total += len(batch)
-            self._export_batches_failed += 1
-            self._last_error_type = f"http_{status_code}"
-            return False
-        except asyncio.CancelledError:
-            self._export_failed_events_total += len(batch)
-            self._export_batches_failed += 1
-            self._last_error_type = "CancelledError"
-            raise
-        except Exception as exc:
-            self._breaker.record_failure()
-            self._export_failed_events_total += len(batch)
-            self._export_batches_failed += 1
-            self._last_error_type = type(exc).__name__
-            return False
+            if not self._breaker.allow_request():
+                return False
+
+            batch = self._buffer.drain_to(self._batch_size, max_batch_bytes=16 * 1024 * 1024)
+            if not batch:
+                return True
+
+            payload_bytes, event_count, serialize_err = self._serialize_batch(batch)
+            if payload_bytes is None:
+                self._export_batches_failed += 1
+                self._last_error_type = serialize_err
+                return False
+
+            try:
+                client = self._get_or_create_client()
+                headers = dict(_JSON_HEADERS)
+                if self._collector_token:
+                    headers["Authorization"] = f"Bearer {self._collector_token}"
+                async with client.stream(
+                    "POST",
+                    self._collector_url,
+                    content=payload_bytes,
+                    headers=headers,
+                ) as response:
+                    status_code = response.status_code
+                    await response.aread()
+                if 200 <= status_code < 300:
+                    self._breaker.record_success()
+                    self._exported_events_total += event_count
+                    self._export_batches_succeeded += 1
+                    self._last_error_type = ""
+                    return True
+                self._breaker.record_failure()
+                self._export_failed_events_total += event_count
+                self._export_batches_failed += 1
+                self._last_error_type = f"http_{status_code}"
+                return False
+            except asyncio.CancelledError:
+                self._export_failed_events_total += event_count
+                self._export_batches_failed += 1
+                self._last_error_type = "CancelledError"
+                raise
+            except Exception as exc:
+                self._breaker.record_failure()
+                self._export_failed_events_total += event_count
+                self._export_batches_failed += 1
+                self._last_error_type = type(exc).__name__
+                return False
 
     async def _run_loop(self) -> None:
         stop_event = self._stop_event
@@ -312,7 +358,7 @@ class LoopbackExporter:
                 ok = await self.flush_once()
                 if stop_event.is_set():
                     break
-                if ok and self._buffer.size() >= self._batch_size:
+                if ok and (self._buffer.size() >= self._batch_size or self._buffer.is_under_byte_pressure()):
                     await asyncio.sleep(0)
                     continue
             try:

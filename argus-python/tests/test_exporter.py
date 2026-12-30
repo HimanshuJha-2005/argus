@@ -249,3 +249,64 @@ async def test_idle_exporter_skips_flushes_and_client_allocation():
         assert calls == 0
     finally:
         await exporter.stop()
+
+
+@pytest.mark.asyncio
+async def test_exporter_isolates_single_bad_surrogate_event_inside_multi_event_batch():
+    shipped = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        shipped.extend(ev["path"] for ev in body["events"])
+        return httpx.Response(200, json={"ingested": len(body["events"])})
+
+    buf = TelemetryBuffer(capacity=16)
+    buf.offer(_make_event(1))
+    buf.offer(
+        TelemetryEvent.create(
+            http_method="GET",
+            route_template="/bad",
+            path="/bad/\ud800",
+            response_status=200,
+            duration_nanos=1,
+        )
+    )
+    buf.offer(_make_event(2))
+
+    exporter = LoopbackExporter(buf, batch_size=100, transport=httpx.MockTransport(handler))
+    try:
+        assert await exporter.flush_once() is True
+        stats = exporter.get_stats()
+        assert stats.exported_events_total == 2
+        assert stats.export_failed_events_total == 1
+        assert shipped == ["/api/v1/orders/1", "/api/v1/orders/2"]
+    finally:
+        await exporter.stop()
+
+
+@pytest.mark.asyncio
+async def test_exporter_updates_producer_id_after_fork_pid_change(monkeypatch):
+    import os
+
+    seen_producers = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        seen_producers.append(body["producer_id"])
+        return httpx.Response(200, json={"ingested": len(body["events"])})
+
+    fake_pid = [1001]
+    monkeypatch.setattr(os, "getpid", lambda: fake_pid[0])
+    buf = TelemetryBuffer(capacity=8)
+    exporter = LoopbackExporter(buf, transport=httpx.MockTransport(handler))
+    try:
+        buf.offer(_make_event(1))
+        assert await exporter.flush_once() is True
+        fake_pid[0] = 2002
+        buf.offer(_make_event(2))
+        assert await exporter.flush_once() is True
+        assert len(seen_producers) == 2
+        assert seen_producers[0].startswith("python-1001-")
+        assert seen_producers[1].startswith("python-2002-")
+    finally:
+        await exporter.stop()
