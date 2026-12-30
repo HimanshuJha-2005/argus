@@ -164,7 +164,7 @@ def evaluate_gate(
             failures.append(f"{incomplete_count} payload inspection(s) were truncated or incomplete")
         else:
             warnings.append(
-                f"{incomplete_count} payload inspection(s) exceeded 64 KB capture cap "
+                f"{incomplete_count} payload inspection(s) exceeded 2 MB capture cap "
                 "(scanned prefix only; pass --strict-incomplete to fail)"
             )
     if fail_on_drift and drift_count > 0:

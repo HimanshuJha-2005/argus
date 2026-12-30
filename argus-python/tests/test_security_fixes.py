@@ -302,7 +302,7 @@ def test_gate_fails_closed_on_incomplete_kpis_and_blocks_bad_urls(capsys):
     trunc_topo = {"kpis": {"shadow_endpoints": 0, "incomplete_inspections_total": 2}, "endpoints": []}
     assert gate.evaluate_gate(topology=trunc_topo, alerts=[]) == 0
     out = capsys.readouterr().out
-    assert "64 KB" in out
+    assert "2 MB" in out
     assert "--strict-incomplete" in out
     assert gate.evaluate_gate(topology=trunc_topo, alerts=[], fail_on_truncated=True) == 1
 

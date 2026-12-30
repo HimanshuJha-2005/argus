@@ -304,7 +304,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_gate.add_argument("--reset", action="store_true", help="Reset Collector state before running gate")
     p_gate.add_argument("--allow-shadow", action="store_true")
     p_gate.add_argument("--allow-drift", action="store_true")
-    p_gate.add_argument("--strict-incomplete", action="store_true", help="Fail gate if any payload exceeded the 64 KB inspection cap")
+    p_gate.add_argument("--strict-incomplete", action="store_true", help="Fail gate if any payload exceeded the 2 MB capture cap")
     p_gate.set_defaults(func=_cmd_gate)
 
     p_status = sub.add_parser("status", help="Inspect live Collector KPIs and observed endpoints")
@@ -329,7 +329,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--reset", action="store_true", help="Reset running Collector state before starting")
     p_run.add_argument("--allow-shadow", action="store_true")
     p_run.add_argument("--allow-drift", action="store_true")
-    p_run.add_argument("--strict-incomplete", action="store_true", help="Fail gate if any payload exceeded the 64 KB inspection cap")
+    p_run.add_argument("--strict-incomplete", action="store_true", help="Fail gate if any payload exceeded the 2 MB capture cap")
     p_run.add_argument("extra_args", nargs=argparse.REMAINDER)
     p_run.set_defaults(func=_cmd_run)
 
