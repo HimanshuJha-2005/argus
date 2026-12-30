@@ -132,5 +132,14 @@ class PayloadInspectorTest {
                 .doesNotContain("AIzaSyDummyGoogleKey")
                 .doesNotContain("xoxb-1234567890")
                 .contains("<redacted_key>");
+
+        // Secrets beyond 64 KB (within 2 MB L2 cap) are detected
+        String paddedPrefix = "a".repeat(500_000);
+        String deepPayload = "{\"pad\":\"" + paddedPrefix + "\",\"tok\":\"" + dummyStripe + "\"}";
+        InspectionReport deepReport = inspector.inspect(new InspectableTransaction(
+                "GET", "/deep-l2", Map.of(), deepPayload.getBytes(StandardCharsets.UTF_8), 200
+        ));
+        assertThat(deepReport.hasLeaks()).isTrue();
+        assertThat(deepReport.inspectionTruncated()).isFalse();
     }
 }

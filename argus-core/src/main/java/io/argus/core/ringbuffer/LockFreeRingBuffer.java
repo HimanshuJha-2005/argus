@@ -159,4 +159,14 @@ final class LockFreeRingBuffer<T> implements TelemetryRingBuffer<T> {
     public long droppedCount() {
         return droppedCount.sum();
     }
+
+    @Override
+    public long currentBytes() {
+        return currentBytes.get();
+    }
+
+    @Override
+    public long maxBytes() {
+        return maxBytes;
+    }
 }

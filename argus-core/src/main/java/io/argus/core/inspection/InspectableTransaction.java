@@ -13,7 +13,8 @@ public record InspectableTransaction(
         int statusCode,
         boolean payloadTruncated
 ) {
-    public static final int MAX_PAYLOAD_BYTES = 65_536;
+    public static final int L1_PAYLOAD_BYTES = 262_144;
+    public static final int MAX_PAYLOAD_BYTES = 2_097_152;
 
     public InspectableTransaction {
         if (httpMethod == null || httpMethod.isBlank()) {

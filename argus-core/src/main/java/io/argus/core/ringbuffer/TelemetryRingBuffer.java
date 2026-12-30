@@ -51,6 +51,20 @@ public interface TelemetryRingBuffer<T> {
     long droppedCount();
 
     /**
+     * @return current estimated byte occupancy in the buffer
+     */
+    default long currentBytes() {
+        return 0L;
+    }
+
+    /**
+     * @return configured maximum byte budget, or -1 if unbounded
+     */
+    default long maxBytes() {
+        return -1L;
+    }
+
+    /**
      * Factory method to create a lock-free ring buffer with the specified capacity.
      *
      * @param capacity must be a positive power of two

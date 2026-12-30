@@ -108,8 +108,8 @@ message TelemetryEvent {
   // Payloads & Metadata
   map<string, string> request_headers = 10;
   map<string, string> response_headers = 11;
-  bytes request_payload = 12;     // Capped at 64KB
-  bytes response_payload = 13;    // Capped at 64KB
+  bytes request_payload = 12;     // Adaptive L1 256KB / L2 2MB
+  bytes response_payload = 13;    // Adaptive L1 256KB / L2 2MB
   bool payload_truncated = 14;
 }
 ```

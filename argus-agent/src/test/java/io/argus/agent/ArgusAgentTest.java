@@ -37,4 +37,22 @@ class ArgusAgentTest {
         );
         assertThat(ArgusAgent.estimateTransactionBytes(tx)).isGreaterThan(6000);
     }
+
+    @Test
+    @DisplayName("Adaptive capture limit allows 2 MB L2 under low load and falls back to 256 KB L1 under pressure")
+    void shouldAdaptPayloadLimitUnderBufferPressure() {
+        io.argus.core.ringbuffer.TelemetryRingBuffer<CapturedTransaction> rb =
+                io.argus.core.ringbuffer.TelemetryRingBuffer.create(64, 2L * 1024L * 1024L, ArgusAgent::estimateTransactionBytes);
+        SensorBridge.registerRingBuffer(rb);
+        try {
+            assertThat(SensorBridge.activePayloadLimitBytes()).isEqualTo(ArgusPayloadWrappers.MAX_PAYLOAD_BYTES);
+            rb.offer(new CapturedTransaction(
+                    "GET", "/fill", "/fill", 200, 1L, "", List.of(), Map.of(), Map.of(),
+                    new byte[0], new byte[1_100_000], false
+            ));
+            assertThat(SensorBridge.activePayloadLimitBytes()).isEqualTo(ArgusPayloadWrappers.L1_PAYLOAD_BYTES);
+        } finally {
+            SensorBridge.reset();
+        }
+    }
 }

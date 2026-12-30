@@ -19,21 +19,32 @@ import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 
 /**
- * Non-blocking Servlet request and response tee wrappers bounded at 64 KB.
+ * Non-blocking Servlet request and response tee wrappers with adaptive L1 (256 KB) / L2 (2 MB) bounds.
  * Passes all bytes straight through to the host container without delaying I/O.
  */
 public final class ArgusPayloadWrappers {
 
-    public static final int MAX_PAYLOAD_BYTES = 65_536;
+    public static final int L1_PAYLOAD_BYTES = 262_144;
+    public static final int MAX_PAYLOAD_BYTES = 2_097_152;
 
     private ArgusPayloadWrappers() {}
 
     static final class BoundedCaptureBuffer {
         private final ByteArrayOutputStream buffer = new ByteArrayOutputStream(256);
         private boolean truncated = false;
+        private int activeCap = MAX_PAYLOAD_BYTES;
+
+        private int resolvedCap() {
+            int curSize = buffer.size();
+            if (curSize >= L1_PAYLOAD_BYTES) {
+                activeCap = Math.min(activeCap, SensorBridge.activePayloadLimitBytes());
+                return Math.max(curSize, activeCap);
+            }
+            return activeCap;
+        }
 
         synchronized void append(int b) {
-            if (buffer.size() < MAX_PAYLOAD_BYTES) {
+            if (buffer.size() < resolvedCap()) {
                 buffer.write(b);
             } else {
                 truncated = true;
@@ -44,7 +55,7 @@ public final class ArgusPayloadWrappers {
             if (len <= 0) {
                 return;
             }
-            int remaining = MAX_PAYLOAD_BYTES - buffer.size();
+            int remaining = resolvedCap() - buffer.size();
             if (remaining > 0) {
                 int toCopy = Math.min(len, remaining);
                 buffer.write(bytes, off, toCopy);
@@ -67,6 +78,7 @@ public final class ArgusPayloadWrappers {
         synchronized void reset() {
             buffer.reset();
             truncated = false;
+            activeCap = MAX_PAYLOAD_BYTES;
         }
     }
 

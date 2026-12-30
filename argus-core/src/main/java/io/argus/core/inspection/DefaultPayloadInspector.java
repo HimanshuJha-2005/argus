@@ -19,7 +19,7 @@ import java.util.regex.Pattern;
 final class DefaultPayloadInspector implements PayloadInspector {
 
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
-    private static final int MAX_INSPECT_BYTES = 65_536;
+    private static final int MAX_INSPECT_BYTES = 2_097_152;
     private static final int MAX_FINDINGS = 100;
     private static final int MAX_JSON_STRINGS = 1024;
     private static final List<String> SENSITIVE_KEY_MARKERS = List.of(

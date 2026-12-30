@@ -23,6 +23,18 @@ public final class SensorBridge {
         return ringBuffer;
     }
 
+    /**
+     * Adaptive L1/L2 capture limit: allows 2 MB L2 burst below 50% byte pressure,
+     * stepping down to 256 KB L1 when the ring buffer fills past half capacity.
+     */
+    public static int activePayloadLimitBytes() {
+        TelemetryRingBuffer<CapturedTransaction> buffer = ringBuffer;
+        if (buffer != null && buffer.maxBytes() > 0L && buffer.currentBytes() >= (buffer.maxBytes() / 2L)) {
+            return ArgusPayloadWrappers.L1_PAYLOAD_BYTES;
+        }
+        return ArgusPayloadWrappers.MAX_PAYLOAD_BYTES;
+    }
+
     public static boolean emitTransaction(
             String httpMethod,
             String routeTemplate,
