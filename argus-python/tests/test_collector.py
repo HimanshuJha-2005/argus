@@ -470,3 +470,135 @@ def test_collector_detects_request_body_schema_drift():
     reasons = " | ".join(ep.get("drift_reasons") or [])
     assert "requestBody" in reasons
     assert "unexpectedField" in reasons
+
+
+def test_collector_openapi_anyof_ref_oneof_allof_nullable_and_status_ranges():
+    state = CollectorState()
+    app = create_collector_app(state)
+    client = TestClient(app)
+
+    client.post(
+        "/v1/contract",
+        json={
+            "openapi": "3.1.0",
+            "components": {
+                "schemas": {
+                    "Addr": {
+                        "type": "object",
+                        "required": ["city"],
+                        "properties": {"city": {"type": "string"}},
+                    }
+                },
+                "responses": {
+                    "OkAddr": {
+                        "description": "OK",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "addr": {"anyOf": [{"$ref": "#/components/schemas/Addr"}, {"type": "null"}]},
+                                        "optRef": {"$ref": "#/components/schemas/Addr", "nullable": True},
+                                        "code": {"oneOf": [{"type": "string"}, {"type": "integer"}]},
+                                        "base": {
+                                            "allOf": [
+                                                {
+                                                    "type": "object",
+                                                    "required": ["x"],
+                                                    "properties": {"x": {"type": "integer"}},
+                                                }
+                                            ]
+                                        },
+                                    },
+                                }
+                            }
+                        },
+                    }
+                },
+            },
+            "paths": {
+                "/api/v1/orders/{id}": {
+                    "get": {
+                        "responses": {
+                            "2XX": {"$ref": "#/components/responses/OkAddr"},
+                        }
+                    }
+                }
+            },
+        },
+    )
+
+    # Valid Optional[$ref] (object + null), nullable $ref sibling, oneOf str, valid allOf, 2XX status, param rename
+    ev_valid = TelemetryEvent.create(
+        http_method="GET",
+        route_template="/api/v1/orders/{orderId}",
+        path="/api/v1/orders/ord_1",
+        response_status=200,
+        duration_nanos=1_000_000,
+        response_headers={"content-type": "application/json"},
+        response_payload=b'{"addr":{"city":"NY"},"optRef":null,"code":"ok","base":{"x":7}}',
+    )
+    client.post("/v1/telemetry", json={"service": "orders", "runtime": "python", "events": [ev_valid.to_wire_dict()]})
+    ep_clean = client.get("/v1/topology?service=orders").json()["endpoints"][0]
+    assert ep_clean["is_shadow"] is False
+    assert ep_clean["has_drift"] is False, ep_clean["drift_reasons"]
+
+    # Invalid oneOf boolean and invalid allOf string must flag drift
+    ev_bad = TelemetryEvent.create(
+        http_method="GET",
+        route_template="/api/v1/orders/{orderId}",
+        path="/api/v1/orders/ord_2",
+        response_status=201,
+        duration_nanos=1_000_000,
+        response_headers={"content-type": "application/json"},
+        response_payload=b'{"addr":{"city":"NY"},"optRef":null,"code":true,"base":{"x":"wrong"}}',
+    )
+    client.post("/v1/telemetry", json={"service": "orders", "runtime": "python", "events": [ev_bad.to_wire_dict()]})
+    ep_bad = client.get("/v1/topology?service=orders").json()["endpoints"][0]
+    assert ep_bad["has_drift"] is True
+    reasons = " | ".join(ep_bad["drift_reasons"])
+    assert "code" in reasons
+    assert "base.x" in reasons
+
+
+def test_collector_scans_headers_and_isolates_alerts_and_drops_by_service():
+    state = CollectorState()
+    app = create_collector_app(state)
+    client = TestClient(app)
+
+    # Header leak with empty body must trigger alert
+    hdr_ev = TelemetryEvent.create(
+        http_method="GET",
+        route_template="/svc-b/ping",
+        path="/svc-b/ping",
+        response_status=200,
+        duration_nanos=100_000,
+        response_headers={"x-debug-leak": "sk_live_" + "000000000000000000000001"},
+    )
+    client.post("/v1/telemetry", json={"service": "svc-b", "runtime": "python", "events": [hdr_ev.to_wire_dict()]})
+
+    # Flood svc-a with 205 alerts + dropped events
+    crit_a = TelemetryEvent.create(
+        http_method="GET",
+        route_template="/svc-a/leak",
+        path="/svc-a/leak",
+        response_status=200,
+        duration_nanos=100_000,
+        response_payload=("sk_live_" + "000000000000000000000002").encode("utf-8"),
+    )
+    client.post(
+        "/v1/telemetry",
+        json={
+            "service": "svc-a",
+            "runtime": "python",
+            "producer_id": "prod-a",
+            "dropped_events_total": 12,
+            "events": [crit_a.to_wire_dict()] * 205,
+        },
+    )
+
+    topo_b = client.get("/v1/topology?service=svc-b").json()
+    assert topo_b["kpis"]["dropped_events_total"] == 0
+    alerts_b = client.get("/v1/alerts?service=svc-b").json()["alerts"]
+    assert len(alerts_b) == 1
+    assert alerts_b[0]["severity"] == "CRITICAL"
