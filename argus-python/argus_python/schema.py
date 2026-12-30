@@ -174,6 +174,8 @@ def _merge_object_schemas(schema_a: dict[str, Any], schema_b: dict[str, Any]) ->
         common_required = set(req_a) & set(req_b)
         if common_required:
             merged_obj["required"] = sorted(common_required)
+    if schema_a.get("additionalProperties") is True or schema_b.get("additionalProperties") is True:
+        merged_obj["additionalProperties"] = True
     return merged_obj
 
 
@@ -482,6 +484,9 @@ class SchemaAccumulator:
             max_bytes=self._max_bytes,
             is_truncated=is_truncated,
         )
+        return self.merge_observation(result)
+
+    def merge_observation(self, result: SchemaInferenceResult) -> SchemaInferenceResult:
         if result.schema and result.status in {"valid_json", "plain_text"}:
             merged = merge_json_schemas(self._schema, result.schema)
             if _count_schema_properties(merged) <= self._max_total_properties:

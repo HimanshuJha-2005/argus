@@ -79,3 +79,14 @@ def test_merge_fast_paths_and_utf8_byte_limit():
     obs = infer_schema_observation(non_ascii_payload, max_bytes=16)
     assert obs.status == "size_exceeded"
     assert obs.truncated is True
+
+
+def test_schema_accumulator_preserves_additional_properties_flag_across_merges():
+    from argus_python.schema import SchemaAccumulator
+
+    acc = SchemaAccumulator(max_total_properties=2)
+    acc.observe(b'{"a":1,"b":2}')
+    acc.observe(b'{"a":1,"b":2,"c":3}')  # triggers cap -> additionalProperties=True
+    assert acc.schema.get("additionalProperties") is True
+    acc.observe(b'{"a":2,"b":3}')  # subsequent valid merge must preserve additionalProperties
+    assert acc.schema.get("additionalProperties") is True
