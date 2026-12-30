@@ -234,8 +234,9 @@ public final class LoopbackCollectorExporter {
         for (int i = 0; i < events.size(); i++) {
             if (i > 0) sb.append(',');
             CapturedTransaction tx = events.get(i);
+            long tsMs = tx.timestampEpochMs() > 0L ? tx.timestampEpochMs() : nowMs;
             sb.append("{\"event_id\":\"").append(UUID.randomUUID()).append('"')
-              .append(",\"timestamp_epoch_ms\":").append(nowMs)
+              .append(",\"timestamp_epoch_ms\":").append(tsMs)
               .append(",\"duration_nanos\":").append(tx.durationNanos())
               .append(",\"http_method\":\"").append(escapeJson(tx.httpMethod())).append('"')
               .append(",\"route_template\":\"").append(escapeJson(tx.routeTemplate())).append('"')

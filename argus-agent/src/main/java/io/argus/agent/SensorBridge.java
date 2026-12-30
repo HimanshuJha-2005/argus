@@ -111,7 +111,8 @@ public final class SensorBridge {
                 responseHeaders,
                 requestPayload,
                 responsePayload,
-                payloadTruncated
+                payloadTruncated,
+                System.currentTimeMillis()
         ));
     }
 
