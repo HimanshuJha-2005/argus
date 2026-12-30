@@ -27,6 +27,7 @@
         <dependency>
             <groupId>io.argus</groupId>
             <artifactId>argus-agent</artifactId>
+            <scope>test</scope>
         </dependency>
 
         <!-- Testing -->
