@@ -38,20 +38,26 @@ public final class DispatcherServletAdvice {
             @Advice.Argument(value = 0, readOnly = false, typing = Assigner.Typing.DYNAMIC) Object request,
             @Advice.Argument(value = 1, readOnly = false, typing = Assigner.Typing.DYNAMIC) Object response
     ) {
+        long startNanos = System.nanoTime();
         if (request != null && !(request instanceof CapturedPayload)) {
             request = ServletWrapperBridge.wrapRequest(request);
         }
         if (response != null && !(response instanceof CapturedPayload)) {
             response = ServletWrapperBridge.wrapResponse(response);
         }
-        return System.nanoTime();
+        return startNanos;
+    }
+
+    public static void onExit(long startNanos, Object request, Object response) {
+        onExit(startNanos, request, response, null);
     }
 
     @Advice.OnMethodExit(onThrowable = Throwable.class, suppress = Throwable.class)
     public static void onExit(
             @Advice.Enter long startNanos,
             @Advice.Argument(value = 0, typing = Assigner.Typing.DYNAMIC) Object request,
-            @Advice.Argument(value = 1, typing = Assigner.Typing.DYNAMIC) Object response
+            @Advice.Argument(value = 1, typing = Assigner.Typing.DYNAMIC) Object response,
+            @Advice.Thrown Throwable thrown
     ) {
         if (request == null || response == null) {
             return;
@@ -75,7 +81,7 @@ public final class DispatcherServletAdvice {
         }
 
         try {
-            emitCaptured(startNanos, request, response, reqBytes, respBytes, reqTruncated || respTruncated);
+            emitCaptured(startNanos, request, response, reqBytes, respBytes, reqTruncated || respTruncated, thrown);
         } finally {
             SensorBridge.releaseCaptureBytes(reservedBytes);
         }
@@ -89,16 +95,31 @@ public final class DispatcherServletAdvice {
             byte[] respBytes,
             boolean payloadTruncated
     ) {
+        emitCaptured(startNanos, request, response, reqBytes, respBytes, payloadTruncated, null);
+    }
+
+    public static void emitCaptured(
+            long startNanos,
+            Object request,
+            Object response,
+            byte[] reqBytes,
+            byte[] respBytes,
+            boolean payloadTruncated,
+            Throwable thrown
+    ) {
         long durationNanos = Math.max(0L, System.nanoTime() - startNanos);
         String method = invokeString(request, "getMethod", "GET");
         String path = invokeString(request, "getRequestURI", "/unknown");
 
+        int status = invokeInt(response, "getStatus", 200);
+        if (thrown != null && status < 400) {
+            status = 500;
+        }
+
         Object patternAttr = invokeWithArg(request, "getAttribute", String.class, BEST_MATCHING_PATTERN_ATTR);
         String routeTemplate = (patternAttr != null && !patternAttr.toString().isBlank())
                 ? patternAttr.toString()
-                : "/_unmatched";
-
-        int status = invokeInt(response, "getStatus", 200);
+                : (status == 404 ? "/_unmatched" : path);
 
         Map<String, String> reqHeaders = extractRequestHeaders(request);
         Map<String, String> respHeaders = extractResponseHeaders(response);
@@ -126,30 +147,32 @@ public final class DispatcherServletAdvice {
         String principalId = "";
         List<String> roles = List.of();
 
-        // 1. Check Spring SecurityContextHolder reflectively on target classloader
+        // 1. Check Spring SecurityContextHolder reflectively (cached per classloader/TCCL)
         try {
             ClassLoader cl = request.getClass().getClassLoader();
-            Class<?> holderCls = Class.forName(SECURITY_CONTEXT_HOLDER_CLASS, false, cl);
-            Object ctx = holderCls.getMethod("getContext").invoke(null);
-            if (ctx != null) {
-                Object auth = ctx.getClass().getMethod("getAuthentication").invoke(ctx);
-                if (auth != null && isAuthenticatedSpringAuth(auth)) {
-                    Object nameObj = auth.getClass().getMethod("getName").invoke(auth);
-                    if (nameObj != null && !nameObj.toString().isBlank()) {
-                        principalId = nameObj.toString();
-                    }
-                    Object authsObj = auth.getClass().getMethod("getAuthorities").invoke(auth);
-                    if (authsObj instanceof Collection<?> authorities && !authorities.isEmpty()) {
-                        List<String> extracted = new ArrayList<>(authorities.size());
-                        for (Object ga : authorities) {
-                            if (ga != null) {
-                                Object roleObj = ga.getClass().getMethod("getAuthority").invoke(ga);
-                                if (roleObj != null && !roleObj.toString().isBlank()) {
-                                    extracted.add(roleObj.toString());
+            Class<?> holderCls = resolveSecurityHolderClass(cl);
+            if (holderCls != null) {
+                Object ctx = findCachedMethod(holderCls, "getContext").invoke(null);
+                if (ctx != null) {
+                    Object auth = findCachedMethod(ctx.getClass(), "getAuthentication").invoke(ctx);
+                    if (auth != null && isAuthenticatedSpringAuth(auth)) {
+                        Object nameObj = findCachedMethod(auth.getClass(), "getName").invoke(auth);
+                        if (nameObj != null && !nameObj.toString().isBlank()) {
+                            principalId = nameObj.toString();
+                        }
+                        Object authsObj = findCachedMethod(auth.getClass(), "getAuthorities").invoke(auth);
+                        if (authsObj instanceof Collection<?> authorities && !authorities.isEmpty()) {
+                            List<String> extracted = new ArrayList<>(authorities.size());
+                            for (Object ga : authorities) {
+                                if (ga != null) {
+                                    Object roleObj = findCachedMethod(ga.getClass(), "getAuthority").invoke(ga);
+                                    if (roleObj != null && !roleObj.toString().isBlank()) {
+                                        extracted.add(roleObj.toString());
+                                    }
                                 }
                             }
+                            roles = extracted;
                         }
-                        roles = extracted;
                     }
                 }
             }
@@ -179,11 +202,26 @@ public final class DispatcherServletAdvice {
             if (raw == null) continue;
             String rawName = raw.toString();
             String key = rawName.trim().toLowerCase(Locale.ROOT);
-            Object valObj = invokeWithArg(request, "getHeader", String.class, rawName);
-            String val = valObj != null ? valObj.toString() : "";
+            String val = joinRequestHeaderValues(request, rawName);
             sanitized.put(key, isSensitiveHeader(key) ? REDACTED : boundHeaderValue(val));
         }
         return sanitized;
+    }
+
+    private static String joinRequestHeaderValues(Object request, String rawName) {
+        Object multi = invokeWithArg(request, "getHeaders", String.class, rawName);
+        if (multi instanceof Enumeration<?> values) {
+            StringBuilder sb = new StringBuilder();
+            while (values.hasMoreElements()) {
+                Object v = values.nextElement();
+                if (v == null) continue;
+                if (sb.length() > 0) sb.append(", ");
+                sb.append(v);
+            }
+            if (sb.length() > 0) return sb.toString();
+        }
+        Object single = invokeWithArg(request, "getHeader", String.class, rawName);
+        return single != null ? single.toString() : "";
     }
 
     private static Map<String, String> extractResponseHeaders(Object response) {
@@ -197,11 +235,25 @@ public final class DispatcherServletAdvice {
             if (raw == null) continue;
             String rawName = raw.toString();
             String key = rawName.trim().toLowerCase(Locale.ROOT);
-            Object valObj = invokeWithArg(response, "getHeader", String.class, rawName);
-            String val = valObj != null ? valObj.toString() : "";
+            String val = joinResponseHeaderValues(response, rawName);
             sanitized.put(key, isSensitiveHeader(key) ? REDACTED : boundHeaderValue(val));
         }
         return sanitized;
+    }
+
+    private static String joinResponseHeaderValues(Object response, String rawName) {
+        Object multi = invokeWithArg(response, "getHeaders", String.class, rawName);
+        if (multi instanceof Collection<?> values && !values.isEmpty()) {
+            StringBuilder sb = new StringBuilder();
+            for (Object v : values) {
+                if (v == null) continue;
+                if (sb.length() > 0) sb.append(", ");
+                sb.append(v);
+            }
+            if (sb.length() > 0) return sb.toString();
+        }
+        Object single = invokeWithArg(response, "getHeader", String.class, rawName);
+        return single != null ? single.toString() : "";
     }
 
     private static String boundHeaderValue(String value) {
@@ -209,38 +261,74 @@ public final class DispatcherServletAdvice {
     }
 
     private static boolean isAuthenticatedSpringAuth(Object auth) {
-        if (ANONYMOUS_AUTH_TOKEN_CLASS.equals(auth.getClass().getName())) {
-            return false;
+        for (Class<?> cur = auth.getClass(); cur != null; cur = cur.getSuperclass()) {
+            if (ANONYMOUS_AUTH_TOKEN_CLASS.equals(cur.getName())) {
+                return false;
+            }
         }
         try {
-            Object res = auth.getClass().getMethod("isAuthenticated").invoke(auth);
+            Object res = findCachedMethod(auth.getClass(), "isAuthenticated").invoke(auth);
             return Boolean.TRUE.equals(res);
         } catch (Throwable ignored) {
             return false;
         }
     }
 
-    private static String getHeaderIgnoreCase(Object request, String lowerName) {
-        Object val = invokeWithArg(request, "getHeader", String.class, lowerName);
-        if (val != null) {
-            return val.toString();
-        }
-        Object namesObj = invokeNoArg(request, "getHeaderNames");
-        if (namesObj instanceof Enumeration<?> names) {
-            while (names.hasMoreElements()) {
-                Object raw = names.nextElement();
-                if (raw != null && raw.toString().equalsIgnoreCase(lowerName)) {
-                    Object found = invokeWithArg(request, "getHeader", String.class, raw.toString());
-                    return found != null ? found.toString() : null;
+    private static final java.util.concurrent.ConcurrentHashMap<String, Method> EMPTY_METHODS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final ClassValue<java.util.concurrent.ConcurrentHashMap<String, Object>> METHOD_CACHE =
+            new ClassValue<>() {
+                @Override
+                protected java.util.concurrent.ConcurrentHashMap<String, Object> computeValue(Class<?> type) {
+                    return new java.util.concurrent.ConcurrentHashMap<>();
                 }
+            };
+    private static final Object MISSING_SENTINEL = new Object();
+    private static final java.util.Map<ClassLoader, Object> SECURITY_HOLDER_CACHE =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+
+    private static Class<?> resolveSecurityHolderClass(ClassLoader reqCl) {
+        ClassLoader tccl = Thread.currentThread().getContextClassLoader();
+        for (ClassLoader candidate : new ClassLoader[]{tccl, reqCl}) {
+            if (candidate == null) continue;
+            Object cached = SECURITY_HOLDER_CACHE.get(candidate);
+            if (cached == MISSING_SENTINEL) continue;
+            if (cached instanceof Class<?> cls) return cls;
+            try {
+                Class<?> loaded = Class.forName(SECURITY_CONTEXT_HOLDER_CLASS, false, candidate);
+                SECURITY_HOLDER_CACHE.put(candidate, loaded);
+                return loaded;
+            } catch (ClassNotFoundException ignored) {
+                SECURITY_HOLDER_CACHE.put(candidate, MISSING_SENTINEL);
             }
         }
         return null;
     }
 
+    private static Method findCachedMethod(Class<?> cls, String methodName, Class<?>... paramTypes)
+            throws NoSuchMethodException {
+        String key = paramTypes.length == 0 ? methodName : methodName + ":" + paramTypes[0].getName();
+        java.util.concurrent.ConcurrentHashMap<String, Object> map = METHOD_CACHE.get(cls);
+        Object cached = map.get(key);
+        if (cached instanceof Method m) {
+            return m;
+        }
+        if (cached == MISSING_SENTINEL) {
+            throw new NoSuchMethodException(methodName);
+        }
+        try {
+            Method resolved = resolveMethod(cls, methodName, paramTypes);
+            map.putIfAbsent(key, resolved);
+            return resolved;
+        } catch (NoSuchMethodException e) {
+            map.putIfAbsent(key, MISSING_SENTINEL);
+            throw e;
+        }
+    }
+
     private static Object invokeNoArg(Object target, String methodName) {
         try {
-            return findMethod(target, methodName).invoke(target);
+            return findCachedMethod(target.getClass(), methodName).invoke(target);
         } catch (Throwable ignored) {
             return null;
         }
@@ -248,15 +336,14 @@ public final class DispatcherServletAdvice {
 
     private static Object invokeWithArg(Object target, String methodName, Class<?> argType, Object arg) {
         try {
-            return findMethod(target, methodName, argType).invoke(target, arg);
+            return findCachedMethod(target.getClass(), methodName, argType).invoke(target, arg);
         } catch (Throwable ignored) {
             return null;
         }
     }
 
-    private static Method findMethod(Object target, String methodName, Class<?>... paramTypes)
+    private static Method resolveMethod(Class<?> cls, String methodName, Class<?>... paramTypes)
             throws NoSuchMethodException {
-        Class<?> cls = target.getClass();
         for (Class<?> ifc : cls.getInterfaces()) {
             try {
                 return ifc.getMethod(methodName, paramTypes);
@@ -288,25 +375,28 @@ public final class DispatcherServletAdvice {
         if (lowerKey == null || lowerKey.isEmpty()) {
             return false;
         }
-        return lowerKey.equals("authorization")
-                || lowerKey.equals("proxy-authorization")
-                || lowerKey.equals("cookie")
-                || lowerKey.equals("set-cookie")
-                || lowerKey.equals("x-api-key")
-                || lowerKey.equals("x-auth-token")
-                || lowerKey.equals("x-access-token")
-                || lowerKey.equals("x-secret-key")
-                || lowerKey.equals("x-amz-security-token")
-                || lowerKey.equals("x-csrf-token")
-                || lowerKey.equals("x-xsrf-token")
-                || lowerKey.equals("www-authenticate")
-                || lowerKey.equals("proxy-authenticate")
-                || lowerKey.equals("x-session-token")
-                || lowerKey.contains("secret")
-                || lowerKey.contains("token")
-                || lowerKey.contains("password")
-                || lowerKey.contains("passwd")
-                || lowerKey.contains("credential")
+        String norm = lowerKey.replace('_', '-');
+        return norm.equals("authorization")
+                || norm.equals("proxy-authorization")
+                || norm.equals("cookie")
+                || norm.equals("set-cookie")
+                || norm.equals("x-api-key")
+                || norm.equals("x-auth-token")
+                || norm.equals("x-access-token")
+                || norm.equals("x-secret-key")
+                || norm.equals("x-amz-security-token")
+                || norm.equals("x-csrf-token")
+                || norm.equals("x-xsrf-token")
+                || norm.equals("www-authenticate")
+                || norm.equals("proxy-authenticate")
+                || norm.equals("x-session-token")
+                || norm.equals("stripe-signature")
+                || norm.equals("x-stripe-signature")
+                || norm.contains("secret")
+                || norm.contains("token")
+                || norm.contains("password")
+                || norm.contains("passwd")
+                || norm.contains("credential")
                 || lowerKey.contains("api-key")
                 || lowerKey.contains("apikey")
                 || lowerKey.contains("private-key")

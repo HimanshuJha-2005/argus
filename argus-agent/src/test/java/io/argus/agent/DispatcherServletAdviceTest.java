@@ -66,20 +66,22 @@ class DispatcherServletAdviceTest {
     }
 
     @Test
-    @DisplayName("Should fallback to /_unmatched when bestMatchingPattern attribute is absent")
+    @DisplayName("Should fallback to /_unmatched on 404 and preserve literal path on non-404 when bestMatchingPattern is absent")
     void shouldFallbackToLiteralPathWhenNoPatternFound() {
-        HttpServletRequest fakeRequest = createFakeRequest("GET", "/actuator/health", Map.of());
-        HttpServletResponse fakeResponse = createFakeResponse(200);
+        HttpServletRequest okReq = createFakeRequest("GET", "/actuator/health", Map.of());
+        HttpServletResponse okResp = createFakeResponse(200);
+        DispatcherServletAdvice.onExit(System.nanoTime(), okReq, okResp, null);
 
-        DispatcherServletAdvice.onExit(System.nanoTime(), fakeRequest, fakeResponse);
+        HttpServletRequest notFoundReq = createFakeRequest("GET", "/missing/404-scan", Map.of());
+        HttpServletResponse notFoundResp = createFakeResponse(404);
+        DispatcherServletAdvice.onExit(System.nanoTime(), notFoundReq, notFoundResp, null);
 
         List<CapturedTransaction> drained = new ArrayList<>();
         ringBuffer.drainTo(drained::add, 10);
 
-        assertThat(drained).hasSize(1);
-        CapturedTransaction tx = drained.getFirst();
-        assertThat(tx.routeTemplate()).isEqualTo("/_unmatched");
-        assertThat(tx.path()).isEqualTo("/actuator/health");
+        assertThat(drained).hasSize(2);
+        assertThat(drained.get(0).routeTemplate()).isEqualTo("/actuator/health");
+        assertThat(drained.get(1).routeTemplate()).isEqualTo("/_unmatched");
     }
 
     @Test
@@ -177,6 +179,38 @@ class DispatcherServletAdviceTest {
         assertThat(tx.responseHeaders().get("proxy-authenticate")).isEqualTo("[REDACTED]");
     }
 
+    @Test
+    @DisplayName("Records HTTP 500 on unhandled exception, joins multi-value headers, and redacts underscore keys")
+    void shouldRecord500OnUnhandledExceptionAndJoinMultiHeaders() {
+        HttpServletRequest req = createFakeRequest(
+                "GET",
+                "/boom",
+                Map.of(DispatcherServletAdvice.BEST_MATCHING_PATTERN_ATTR, "/boom"),
+                Map.of("X-Api_Key", "raw-secret", "X-Tag", "a")
+        );
+        HttpServletResponse resp = (HttpServletResponse) Proxy.newProxyInstance(
+                HttpServletResponse.class.getClassLoader(),
+                new Class<?>[]{HttpServletResponse.class},
+                (proxy, methodObj, args) -> switch (methodObj.getName()) {
+                    case "getStatus" -> 200;
+                    case "getHeaderNames" -> List.of("X-Custom");
+                    case "getHeaders" -> List.of("v1", "v2");
+                    case "getHeader" -> "v1";
+                    default -> null;
+                }
+        );
+
+        DispatcherServletAdvice.onExit(System.nanoTime(), req, resp, new RuntimeException("unhandled"));
+
+        List<CapturedTransaction> drained = new ArrayList<>();
+        ringBuffer.drainTo(drained::add, 10);
+        assertThat(drained).hasSize(1);
+        CapturedTransaction tx = drained.getFirst();
+        assertThat(tx.statusCode()).isEqualTo(500);
+        assertThat(tx.requestHeaders().get("x-api_key")).isEqualTo("[REDACTED]");
+        assertThat(tx.responseHeaders().get("x-custom")).isEqualTo("v1, v2");
+    }
+
     // Helper dynamic proxies for lightweight servlet test fakes (no heavy servlet container needed)
     private static HttpServletRequest createFakeRequest(String method, String uri, Map<String, Object> attributes) {
         return createFakeRequest(method, uri, attributes, Map.of());
@@ -196,6 +230,10 @@ class DispatcherServletAdviceTest {
                     case "getRequestURI" -> uri;
                     case "getAttribute" -> attributes.get(args[0]);
                     case "getHeaderNames" -> Collections.enumeration(headers.keySet());
+                    case "getHeaders" -> {
+                        String val = headers.get(args[0]);
+                        yield val == null ? Collections.emptyEnumeration() : Collections.enumeration(List.of(val));
+                    }
                     case "getHeader" -> headers.get(args[0]);
                     default -> null;
                 }
@@ -213,6 +251,10 @@ class DispatcherServletAdviceTest {
                 (proxy, methodObj, args) -> switch (methodObj.getName()) {
                     case "getStatus" -> status;
                     case "getHeaderNames" -> headers.keySet();
+                    case "getHeaders" -> {
+                        String val = headers.get(args[0]);
+                        yield val == null ? List.of() : List.of(val);
+                    }
                     case "getHeader" -> headers.get(args[0]);
                     default -> null;
                 }
