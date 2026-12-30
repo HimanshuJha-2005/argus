@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from argus_python import gate as argus_gate
-from argus_python.config import SensorConfig
+from argus_python.config import SensorConfig, is_loopback_url
 from argus_python.middleware import ArgusASGIMiddleware
 
 DEFAULT_COLLECTOR_URL = "http://127.0.0.1:4319"
@@ -36,7 +36,8 @@ def _print_banner(subtitle: str) -> None:
 
 def _is_collector_up(collector_url: str) -> bool:
     try:
-        with urllib.request.urlopen(f"{collector_url.rstrip('/')}/health", timeout=1.5) as resp:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(f"{collector_url.rstrip('/')}/health", timeout=1.5) as resp:
             return resp.status == 200
     except Exception:
         return False
@@ -139,6 +140,9 @@ def _report_collector_error(collector_url: str, exc: Exception) -> int:
 def _cmd_collector(args: argparse.Namespace) -> int:
     import uvicorn
 
+    if not is_loopback_url(f"http://{args.host}:{args.port}"):
+        print(_style("1;31", f"[ARGUS] Collector --host must stay loopback: {args.host}"), file=sys.stderr)
+        return 2
     _print_banner(f"Local Collector on http://{args.host}:{args.port}")
     uvicorn.run("argus_python.collector:app", host=args.host, port=args.port)
     return 0
@@ -206,6 +210,9 @@ def _cmd_status(args: argparse.Namespace) -> int:
 
 def _cmd_run(args: argparse.Namespace) -> int:
     collector_url = f"http://{args.collector_host}:{args.collector_port}"
+    if not is_loopback_url(collector_url):
+        print(_style("1;31", f"[ARGUS] Collector host must stay loopback: {args.collector_host}"), file=sys.stderr)
+        return 2
     spawned_collector: subprocess.Popen[bytes] | None = None
 
     if not _is_collector_up(collector_url):
@@ -232,11 +239,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 f"-javaagent:{agent_jar}",
                 f"-Dargus.service.name={service_name}",
                 f"-Dargus.collector.url={collector_url}/v1/telemetry",
+                "-jar",
+                str(args.jar),
+                *extra,
             ]
-            collector_token = (os.environ.get("ARGUS_COLLECTOR_TOKEN") or "").strip()
-            if collector_token:
-                cmd.append(f"-Dargus.collector.token={collector_token}")
-            cmd.extend(["-jar", str(args.jar), *extra])
             proc = subprocess.run(cmd)
             exit_code = int(proc.returncode or 0)
         elif args.asgi is not None:

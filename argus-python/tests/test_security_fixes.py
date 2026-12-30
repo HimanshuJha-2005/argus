@@ -312,6 +312,36 @@ def test_gate_fails_closed_on_incomplete_kpis_and_blocks_bad_urls(capsys):
         gate.http_json("https://example.com/v1/topology")
 
 
+def test_gate_http_json_bypasses_proxy_env(monkeypatch):
+    import urllib.request
+    from argus_python import gate
+
+    installed_handlers = []
+
+    class FakeResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b'{"status":"ok"}'
+
+    class FakeOpener:
+        def open(self, req, timeout=5):
+            return FakeResp()
+
+    def spy_build_opener(*handlers):
+        installed_handlers.extend(handlers)
+        return FakeOpener()
+
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9999")
+    monkeypatch.setattr(urllib.request, "build_opener", spy_build_opener)
+    assert gate.http_json("http://127.0.0.1:4319/health") == {"status": "ok"}
+    assert any(isinstance(h, urllib.request.ProxyHandler) and h.proxies == {} for h in installed_handlers)
+
+
 def test_collector_cors_preflight_body_cap_nested_validation_ref_depth_and_malformed_event():
     from argus_python.collector import MAX_ENDPOINTS, MAX_TELEMETRY_BODY_BYTES
 

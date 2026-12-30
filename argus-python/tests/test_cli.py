@@ -311,3 +311,29 @@ def test_cli_gate_warns_on_truncated_payloads_unless_strict_incomplete(monkeypat
     assert main(["gate", "--strict-incomplete"]) == 1
     fail_out = capsys.readouterr().out
     assert "FAILED" in fail_out
+
+
+def test_cli_run_java_does_not_leak_collector_token_in_argv(tmp_path: Path, monkeypatch):
+    from argus_python.cli import main
+
+    fake_app_jar = tmp_path / "app.jar"
+    fake_app_jar.write_bytes(b"jar")
+    fake_agent_jar = tmp_path / "argus-agent.jar"
+    fake_agent_jar.write_bytes(b"agent")
+
+    launched: list[list[str]] = []
+
+    class FakeProc:
+        returncode = 0
+
+    def fake_run(cmd, **kw):
+        launched.append(list(cmd))
+        return FakeProc()
+
+    monkeypatch.setenv("ARGUS_COLLECTOR_TOKEN", "super-secret-token-xyz")
+    monkeypatch.setattr("argus_python.cli._is_collector_up", lambda url: True)
+    monkeypatch.setattr("subprocess.run", fake_run)
+
+    assert main(["run", "--jar", str(fake_app_jar), "--agent", str(fake_agent_jar)]) == 0
+    assert len(launched) == 1
+    assert all("super-secret-token-xyz" not in arg and "-Dargus.collector.token" not in arg for arg in launched[0])

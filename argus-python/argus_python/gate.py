@@ -64,8 +64,8 @@ def http_json(
     if resolved_token:
         headers["Authorization"] = f"Bearer {resolved_token}"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    opener = urllib.request.build_opener(_NoRedirectHandler)
-    with opener.open(req, timeout=5) as resp:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler)
+    with opener.open(req, timeout=15) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
