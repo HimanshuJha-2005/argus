@@ -143,4 +143,108 @@ class LoopbackCollectorExporterTest {
             server.stop(0);
         }
     }
+
+    @Test
+    void shouldBudgetL2BatchBytesAndRejectRemoteOrCrlf() throws Exception {
+        AtomicInteger maxReceivedBytes = new AtomicInteger(0);
+        AtomicInteger totalReceivedEvents = new AtomicInteger(0);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/telemetry", exchange -> {
+            byte[] bytes = exchange.getRequestBody().readAllBytes();
+            maxReceivedBytes.accumulateAndGet(bytes.length, Math::max);
+            String body = new String(bytes, StandardCharsets.UTF_8);
+            int idx = 0;
+            while ((idx = body.indexOf("\"event_id\":", idx)) != -1) {
+                totalReceivedEvents.incrementAndGet();
+                idx += 10;
+            }
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        server.start();
+
+        try {
+            int port = server.getAddress().getPort();
+            TelemetryRingBuffer<CapturedTransaction> buffer = TelemetryRingBuffer.create(
+                    64, 64L * 1024L * 1024L, ArgusAgent::estimateTransactionBytes
+            );
+            byte[] twoMb = new byte[2_097_152];
+            for (int i = 0; i < 10; i++) {
+                buffer.offer(new CapturedTransaction(
+                        "GET", "/l2/" + i, "/l2/" + i, 200, 100L,
+                        "", List.of(), Map.of(), Map.of(), new byte[0], twoMb, false
+                ));
+            }
+            LoopbackCollectorExporter exporter = new LoopbackCollectorExporter(
+                    buffer,
+                    "http://127.0.0.1:" + port + "/v1/telemetry",
+                    "argus-sample-java"
+            );
+            exporter.stopAndFlush();
+            assertThat(totalReceivedEvents.get()).isEqualTo(10);
+            assertThat(maxReceivedBytes.get()).isLessThan(26 * 1024 * 1024);
+
+            System.setProperty("argus.allow.remote.collector", "true");
+            try {
+                org.assertj.core.api.Assertions.assertThatThrownBy(() -> new LoopbackCollectorExporter(
+                        buffer, "https://remote.example.com/v1/telemetry", "svc"
+                )).isInstanceOf(IllegalArgumentException.class);
+            } finally {
+                System.clearProperty("argus.allow.remote.collector");
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void shouldSerializeConcurrentFlushAndStopWithoutNegativeBytes() throws Exception {
+        AtomicInteger totalEvents = new AtomicInteger(0);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/telemetry", exchange -> {
+            byte[] bytes = exchange.getRequestBody().readAllBytes();
+            try {
+                Thread.sleep(25);
+            } catch (InterruptedException ignored) {
+            }
+            String body = new String(bytes, StandardCharsets.UTF_8);
+            int idx = 0;
+            while ((idx = body.indexOf("\"event_id\":", idx)) != -1) {
+                totalEvents.incrementAndGet();
+                idx += 10;
+            }
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        server.start();
+
+        try {
+            int port = server.getAddress().getPort();
+            TelemetryRingBuffer<CapturedTransaction> buffer = TelemetryRingBuffer.create(
+                    64, 64L * 1024L * 1024L, ArgusAgent::estimateTransactionBytes
+            );
+            for (int i = 0; i < 12; i++) {
+                buffer.offer(new CapturedTransaction(
+                        "GET", "/c/" + i, "/c/" + i, 200, 10L,
+                        "", List.of(), Map.of(), Map.of(), new byte[0], new byte[1024], false
+                ));
+            }
+            LoopbackCollectorExporter exporter = new LoopbackCollectorExporter(
+                    buffer,
+                    "http://127.0.0.1:" + port + "/v1/telemetry",
+                    "argus-sample-java"
+            );
+            Thread t1 = new Thread(() -> exporter.flushOnce(new ArrayList<>()));
+            Thread t2 = new Thread(() -> exporter.flushOnce(new ArrayList<>()));
+            t1.start();
+            t2.start();
+            t1.join(3000);
+            t2.join(3000);
+            exporter.stopAndFlush();
+            assertThat(totalEvents.get()).isEqualTo(12);
+            assertThat(buffer.currentBytes()).isZero();
+        } finally {
+            server.stop(0);
+        }
+    }
 }

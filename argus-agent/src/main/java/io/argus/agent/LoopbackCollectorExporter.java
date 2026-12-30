@@ -13,6 +13,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Non-blocking background exporter that drains the ring buffer and ships
@@ -23,7 +24,9 @@ public final class LoopbackCollectorExporter {
 
     public static final String DEFAULT_COLLECTOR_URL = "http://127.0.0.1:4319/v1/telemetry";
     private static final int MAX_BATCH_SIZE = 100;
+    private static final long MAX_BATCH_BYTES = 16L * 1024L * 1024L;
     private static final long POLL_INTERVAL_MS = 50L;
+    private static final long SHUTDOWN_DEADLINE_NANOS = 2_000_000_000L;
     private static final int FAILURE_THRESHOLD = 50;
     private static final long COOLDOWN_NANOS = 60_000_000_000L;
 
@@ -33,13 +36,14 @@ public final class LoopbackCollectorExporter {
     private final String producerId;
     private final String collectorToken;
     private final HttpClient httpClient;
+    private final ReentrantLock flushLock = new ReentrantLock();
     private volatile boolean running = false;
     private Thread workerThread;
 
-    private int consecutiveFailures = 0;
-    private long circuitOpenedAtNanos = 0L;
-    private boolean bypassOpen = false;
-    private long exportFailedEventsTotal = 0L;
+    private volatile int consecutiveFailures = 0;
+    private volatile long circuitOpenedAtNanos = 0L;
+    private volatile boolean bypassOpen = false;
+    private volatile long exportFailedEventsTotal = 0L;
 
     public LoopbackCollectorExporter(
             TelemetryRingBuffer<CapturedTransaction> ringBuffer,
@@ -48,13 +52,21 @@ public final class LoopbackCollectorExporter {
     ) {
         this.ringBuffer = ringBuffer;
         URI parsed = URI.create(collectorUrl);
-        if (!Boolean.getBoolean("argus.allow.remote.collector") && !isLoopbackUri(parsed)) {
+        if (!isLoopbackUri(parsed)) {
             throw new IllegalArgumentException("Collector URL must target local loopback: " + collectorUrl);
         }
         this.collectorUri = parsed;
         this.serviceName = serviceName;
         this.producerId = "java-" + ProcessHandle.current().pid();
-        this.collectorToken = System.getProperty("argus.collector.token", "").trim();
+        String rawToken = System.getProperty("argus.collector.token");
+        if (rawToken == null || rawToken.isBlank()) {
+            rawToken = System.getenv("ARGUS_COLLECTOR_TOKEN");
+        }
+        String trimmedToken = rawToken == null ? "" : rawToken.trim();
+        if (trimmedToken.indexOf('\r') >= 0 || trimmedToken.indexOf('\n') >= 0) {
+            throw new IllegalArgumentException("Collector token must not contain CR or LF characters");
+        }
+        this.collectorToken = trimmedToken;
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofMillis(500))
                 .build();
@@ -110,15 +122,19 @@ public final class LoopbackCollectorExporter {
                 worker.interrupt();
             }
         }
+        long deadline = System.nanoTime() + SHUTDOWN_DEADLINE_NANOS;
         if (worker != null && worker != Thread.currentThread()) {
             try {
-                worker.join(500L);
+                worker.join(2000L);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
         }
         List<CapturedTransaction> batch = new ArrayList<>(MAX_BATCH_SIZE);
         for (int pass = 0; pass < 200 && ringBuffer.size() > 0 && !isInBypassMode(); pass++) {
+            if (System.nanoTime() >= deadline) {
+                break;
+            }
             if (!flushOnce(batch)) {
                 break;
             }
@@ -129,7 +145,10 @@ public final class LoopbackCollectorExporter {
         List<CapturedTransaction> batch = new ArrayList<>(MAX_BATCH_SIZE);
         while (running) {
             try {
-                flushOnce(batch);
+                boolean ok = flushOnce(batch);
+                if (ok && ringBuffer.size() > 0 && !isInBypassMode()) {
+                    continue;
+                }
                 Thread.sleep(POLL_INTERVAL_MS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
@@ -141,31 +160,48 @@ public final class LoopbackCollectorExporter {
     }
 
     public boolean flushOnce(List<CapturedTransaction> batch) {
-        if (bypassOpen && (System.nanoTime() - circuitOpenedAtNanos) < COOLDOWN_NANOS) {
-            return false;
-        }
+        flushLock.lock();
+        try {
+            if (bypassOpen && (System.nanoTime() - circuitOpenedAtNanos) < COOLDOWN_NANOS) {
+                return false;
+            }
 
-        batch.clear();
-        int drained = ringBuffer.drainTo(batch::add, MAX_BATCH_SIZE);
-        if (drained == 0) {
-            return true;
+            batch.clear();
+            int drained = ringBuffer.drainTo(batch::add, MAX_BATCH_SIZE, MAX_BATCH_BYTES);
+            if (drained == 0) {
+                return true;
+            }
+            return sendBatchWithSplitRetry(batch);
+        } finally {
+            flushLock.unlock();
         }
+    }
 
+    private boolean sendBatchWithSplitRetry(List<CapturedTransaction> batch) {
         String jsonPayload = toBatchJson(batch, ringBuffer.droppedCount());
+        Duration reqTimeout = jsonPayload.length() > (1024 * 1024)
+                ? Duration.ofSeconds(5)
+                : Duration.ofSeconds(1);
         try {
             HttpRequest.Builder reqBuilder = HttpRequest.newBuilder(collectorUri)
-                    .timeout(Duration.ofSeconds(1))
+                    .timeout(reqTimeout)
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(jsonPayload, StandardCharsets.UTF_8));
             if (!collectorToken.isEmpty()) {
                 reqBuilder.header("Authorization", "Bearer " + collectorToken);
             }
-            HttpRequest request = reqBuilder.build();
-            HttpResponse<Void> response = httpClient.send(request, HttpResponse.BodyHandlers.discarding());
-            if (response.statusCode() >= 200 && response.statusCode() < 300) {
+            HttpResponse<Void> response = httpClient.send(reqBuilder.build(), HttpResponse.BodyHandlers.discarding());
+            int status = response.statusCode();
+            if (status >= 200 && status < 300) {
                 consecutiveFailures = 0;
                 bypassOpen = false;
                 return true;
+            }
+            if (status == 413 && batch.size() > 1) {
+                int mid = batch.size() / 2;
+                boolean left = sendBatchWithSplitRetry(new ArrayList<>(batch.subList(0, mid)));
+                boolean right = sendBatchWithSplitRetry(new ArrayList<>(batch.subList(mid, batch.size())));
+                return left && right;
             }
             recordFailure(batch.size());
             return false;

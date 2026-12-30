@@ -23,31 +23,54 @@ public final class ArgusAgent {
     private ArgusAgent() {}
 
     public static void premain(String agentArgs, Instrumentation inst) {
-        // 1. Initialize lock-free ring buffer with slot and 64 MiB byte budgets
-        TelemetryRingBuffer<CapturedTransaction> ringBuffer =
-                TelemetryRingBuffer.create(
-                        DEFAULT_RING_BUFFER_CAPACITY,
-                        DEFAULT_MAX_BUFFER_BYTES,
-                        ArgusAgent::estimateTransactionBytes
+        try {
+            // 1. Initialize lock-free ring buffer with slot and 64 MiB byte budgets
+            TelemetryRingBuffer<CapturedTransaction> ringBuffer =
+                    TelemetryRingBuffer.create(
+                            DEFAULT_RING_BUFFER_CAPACITY,
+                            DEFAULT_MAX_BUFFER_BYTES,
+                            ArgusAgent::estimateTransactionBytes
+                    );
+            SensorBridge.registerRingBuffer(ringBuffer);
+
+            // 2. Start non-blocking loopback exporter to local Collector (unless disabled for in-process tests)
+            String enabledRaw = resolveSetting("argus.exporter.enabled", "ARGUS_EXPORTER_ENABLED", "true");
+            if (Boolean.parseBoolean(enabledRaw)) {
+                String collectorUrl = resolveSetting(
+                        "argus.collector.url",
+                        "ARGUS_COLLECTOR_URL",
+                        LoopbackCollectorExporter.DEFAULT_COLLECTOR_URL
                 );
-        SensorBridge.registerRingBuffer(ringBuffer);
+                String serviceName = resolveSetting(
+                        "argus.service.name",
+                        "ARGUS_SERVICE_NAME",
+                        "argus-java-service"
+                );
+                LoopbackCollectorExporter exporter = new LoopbackCollectorExporter(ringBuffer, collectorUrl, serviceName);
+                exporter.start();
+                Runtime.getRuntime().addShutdownHook(new Thread(exporter::stopAndFlush, "argus-shutdown-flush"));
+            }
 
-        // 2. Start non-blocking loopback exporter to local Collector (unless disabled for in-process tests)
-        if (Boolean.parseBoolean(System.getProperty("argus.exporter.enabled", "true"))) {
-            String collectorUrl = System.getProperty(
-                    "argus.collector.url",
-                    LoopbackCollectorExporter.DEFAULT_COLLECTOR_URL
-            );
-            String serviceName = System.getProperty("argus.service.name", "argus-java-service");
-            LoopbackCollectorExporter exporter = new LoopbackCollectorExporter(ringBuffer, collectorUrl, serviceName);
-            exporter.start();
-            Runtime.getRuntime().addShutdownHook(new Thread(exporter::stopAndFlush, "argus-shutdown-flush"));
+            // 3. Attach ByteBuddy transformation
+            buildAgentBuilder().installOn(inst);
+
+            System.out.println("[Argus] Runtime sensor initialized with capacity " + DEFAULT_RING_BUFFER_CAPACITY);
+        } catch (Throwable t) {
+            SensorBridge.reset();
+            System.err.println("[Argus] Runtime sensor disabled due to initialization error: " + t.getMessage());
         }
+    }
 
-        // 3. Attach ByteBuddy transformation
-        buildAgentBuilder().installOn(inst);
-
-        System.out.println("[Argus] Runtime sensor initialized with capacity " + DEFAULT_RING_BUFFER_CAPACITY);
+    private static String resolveSetting(String propKey, String envKey, String fallback) {
+        String prop = System.getProperty(propKey);
+        if (prop != null && !prop.isBlank()) {
+            return prop.trim();
+        }
+        String env = System.getenv(envKey);
+        if (env != null && !env.isBlank()) {
+            return env.trim();
+        }
+        return fallback;
     }
 
     static int estimateTransactionBytes(CapturedTransaction tx) {
