@@ -517,3 +517,38 @@ async def test_skips_response_truncation_flag_for_large_openapi_meta_route():
     assert events[0].payload_truncated is False
     assert events[0].response_payload == b""
     assert events[1].payload_truncated is True
+
+
+@pytest.mark.asyncio
+async def test_in_flight_capture_reservation_prevents_concurrent_l2_overshoot():
+    buf = TelemetryBuffer(capacity=64, max_bytes=2 * 1024 * 1024)
+    hold_started = asyncio.Event()
+    allow_finish = asyncio.Event()
+
+    async def app(scope, receive, send):
+        if scope["type"] != "http":
+            return
+        if scope["path"] == "/slow-l2":
+            await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"application/json")]})
+            await send({"type": "http.response.body", "body": b"x" * 1_500_000, "more_body": True})
+            hold_started.set()
+            await allow_finish.wait()
+            await send({"type": "http.response.body", "body": b"y", "more_body": False})
+        else:
+            await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"application/json")]})
+            await send({"type": "http.response.body", "body": b"z" * 524_288, "more_body": False})
+
+    wrapped = ArgusASGIMiddleware(app, buffer=buf, enable_exporter=False)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=wrapped), base_url="http://test") as client:
+        slow_task = asyncio.create_task(client.get("/slow-l2"))
+        await asyncio.wait_for(hold_started.wait(), timeout=2.0)
+        fast_res = await client.get("/concurrent-half-mb")
+        allow_finish.set()
+        slow_res = await slow_task
+
+    assert slow_res.status_code == 200
+    assert fast_res.status_code == 200
+    events = {e.route_template: e for e in buf.drain_to(10)}
+    assert len(events["/slow-l2"].response_payload) >= 1_500_000
+    assert len(events["/concurrent-half-mb"].response_payload) == 262_144
+    assert events["/concurrent-half-mb"].payload_truncated is True

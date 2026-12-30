@@ -186,9 +186,10 @@ class ArgusASGIMiddleware:
         self._sensor_errors_suppressed = 0
         self._lifespan_started = False
         self._lifespan_stopped = False
+        self._in_flight_capture_bytes = 0
 
     def _active_capture_limit(self) -> int:
-        if self.buffer.is_under_byte_pressure():
+        if self.buffer.is_under_byte_pressure(extra_bytes=self._in_flight_capture_bytes):
             return self._l1_payload_bytes
         return self._max_payload_bytes
 
@@ -298,16 +299,25 @@ class ArgusASGIMiddleware:
         resp_headers_raw: Any = ()
         l1_bytes = self._l1_payload_bytes
         max_bytes = self._active_capture_limit()
+        reserved_bytes = 0
+        captured_max_bytes = 0
+
+        def _track_delta(prev_len: int, single: bytes, chunks: bytearray | None) -> None:
+            nonlocal reserved_bytes
+            new_len = len(chunks) if chunks is not None else len(single)
+            delta = new_len - prev_len
+            if delta > 0:
+                self._in_flight_capture_bytes += delta
+                reserved_bytes += delta
 
         def _chunk_limit(cur_len: int) -> int:
             nonlocal max_bytes
             if cur_len >= l1_bytes:
                 max_bytes = min(max_bytes, self._active_capture_limit())
-                return max(cur_len, max_bytes)
-            return max_bytes
+            return max(cur_len, max_bytes)
 
         async def wrapped_receive() -> dict[str, Any]:
-            nonlocal truncated, saw_disconnect, req_single, req_chunks
+            nonlocal truncated, saw_disconnect, req_single, req_chunks, captured_max_bytes
             message = await receive()
             try:
                 if type(message) is dict:
@@ -318,9 +328,12 @@ class ArgusASGIMiddleware:
                         body = message.get("body")
                         if body and isinstance(body, (bytes, bytearray, memoryview)):
                             cur_len = len(req_chunks) if req_chunks is not None else len(req_single)
+                            limit = _chunk_limit(cur_len)
+                            captured_max_bytes = max(captured_max_bytes, limit)
                             req_single, req_chunks, req_trunc = _append_payload_chunk(
-                                req_single, req_chunks, body, _chunk_limit(cur_len)
+                                req_single, req_chunks, body, limit
                             )
+                            _track_delta(cur_len, req_single, req_chunks)
                             if req_trunc:
                                 truncated = True
             except Exception:
@@ -328,7 +341,7 @@ class ArgusASGIMiddleware:
             return message
 
         async def wrapped_send(message: dict[str, Any]) -> None:
-            nonlocal status_code, resp_headers_raw, truncated, response_started, capture_resp, resp_single, resp_chunks
+            nonlocal status_code, resp_headers_raw, truncated, response_started, capture_resp, resp_single, resp_chunks, captured_max_bytes
             try:
                 if type(message) is dict:
                     msg_type = message.get("type")
@@ -345,9 +358,12 @@ class ArgusASGIMiddleware:
                         body = message.get("body")
                         if body and isinstance(body, (bytes, bytearray, memoryview)):
                             cur_len = len(resp_chunks) if resp_chunks is not None else len(resp_single)
+                            limit = _chunk_limit(cur_len)
+                            captured_max_bytes = max(captured_max_bytes, limit)
                             resp_single, resp_chunks, resp_trunc = _append_payload_chunk(
-                                resp_single, resp_chunks, body, _chunk_limit(cur_len)
+                                resp_single, resp_chunks, body, limit
                             )
+                            _track_delta(cur_len, resp_single, resp_chunks)
                             if resp_trunc:
                                 truncated = True
             except Exception:
@@ -362,6 +378,8 @@ class ArgusASGIMiddleware:
             raise
         finally:
             self._active_requests = max(0, self._active_requests - 1)
+            if reserved_bytes > 0:
+                self._in_flight_capture_bytes = max(0, self._in_flight_capture_bytes - reserved_bytes)
             try:
                 duration_ns = time.perf_counter_ns() - start_ns
                 raw_req_hdrs = scope.get("headers")
@@ -402,7 +420,7 @@ class ArgusASGIMiddleware:
                     request_payload=(bytes(req_chunks) if req_chunks is not None else req_single) if capture_req else b"",
                     response_payload=(bytes(resp_chunks) if resp_chunks is not None else resp_single) if capture_resp else b"",
                     payload_truncated=truncated,
-                    max_payload_bytes=max_bytes,
+                    max_payload_bytes=max(max_bytes, captured_max_bytes),
                 )
                 if self.buffer.offer(event):
                     self._events_enqueued += 1

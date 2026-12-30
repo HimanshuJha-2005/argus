@@ -17,23 +17,27 @@ DEFAULT_BUFFER_CAPACITY = 16_384
 DEFAULT_MAX_BUFFER_BYTES = 64 * 1024 * 1024  # 64 MiB payload cap
 
 
+def _utf8_len(value: object) -> int:
+    if not isinstance(value, str) or not value:
+        return 0
+    if value.isascii():
+        return len(value)
+    return len(value.encode("utf-8", errors="replace"))
+
+
 def _estimate_item_bytes(item: object) -> int:
     payload_bytes = getattr(item, "payload_bytes_total", None)
     if isinstance(payload_bytes, int):
         total = max(0, payload_bytes)
-        path = getattr(item, "path", None)
-        if isinstance(path, str):
-            total += len(path)
-        template = getattr(item, "route_template", None)
-        if isinstance(template, str):
-            total += len(template)
-        principal = getattr(item, "principal_id", None)
-        if isinstance(principal, str):
-            total += len(principal)
+        for attr in ("event_id", "http_method", "path", "route_template", "principal_id"):
+            total += _utf8_len(getattr(item, attr, None))
+        roles = getattr(item, "roles", None)
+        if isinstance(roles, (tuple, list)):
+            total += sum(_utf8_len(r) for r in roles)
         for hdr_attr in ("request_headers", "response_headers"):
             hdrs = getattr(item, hdr_attr, None)
             if isinstance(hdrs, dict):
-                total += sum(len(str(k)) + len(str(v)) for k, v in hdrs.items())
+                total += sum(_utf8_len(str(k)) + _utf8_len(str(v)) for k, v in hdrs.items())
         return total
     if isinstance(item, memoryview):
         return item.nbytes
@@ -65,6 +69,12 @@ class TelemetryBuffer(Generic[T]):
         self._counter_reads = 0
         self._capacity_drops_total = 0
         self._byte_budget_drops_total = 0
+        self._under_pressure = False
+
+    def _refresh_pressure_locked(self) -> None:
+        self._under_pressure = (
+            self._max_bytes is not None and self._current_bytes >= (self._max_bytes // 2)
+        )
 
     def offer(self, event: T) -> bool:
         """Non-waiting publish; drops immediately if slot capacity or byte budget is exceeded."""
@@ -84,6 +94,7 @@ class TelemetryBuffer(Generic[T]):
             self._entries.append((event, item_bytes))
             self._current_bytes += item_bytes
             self._published_count += 1
+            self._refresh_pressure_locked()
             return True
         finally:
             self._lock.release()
@@ -107,20 +118,23 @@ class TelemetryBuffer(Generic[T]):
                 self._current_bytes = max(0, self._current_bytes - item_bytes)
                 batch_bytes += item_bytes
                 drained.append(item)
+            self._refresh_pressure_locked()
         return drained
 
-    def is_under_byte_pressure(self) -> bool:
-        """Returns True when buffered bytes reach at least 50% of max_bytes budget."""
+    def is_under_byte_pressure(self, *, extra_bytes: int = 0) -> bool:
+        """Returns True when buffered + in-flight bytes reach at least 50% of max_bytes."""
         if self._max_bytes is None:
             return False
-        with self._lock:
-            return self._current_bytes >= (self._max_bytes // 2)
+        if extra_bytes <= 0:
+            return self._under_pressure
+        return self._under_pressure or (self._current_bytes + extra_bytes) >= (self._max_bytes // 2)
 
     def clear(self) -> int:
         """Clears all buffered items and resets current_bytes, returning removed count."""
         with self._lock:
             removed, self._entries = self._entries, deque()
             self._current_bytes = 0
+            self._under_pressure = False
         return len(removed)
 
     def size(self) -> int:

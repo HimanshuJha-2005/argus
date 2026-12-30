@@ -57,11 +57,13 @@ public final class DispatcherServletAdvice {
             return;
         }
 
+        int reservedBytes = 0;
         byte[] reqBytes = new byte[0];
         boolean reqTruncated = false;
         if (request instanceof CapturedPayload reqWrapper) {
             reqBytes = reqWrapper.capturedBytes();
             reqTruncated = reqWrapper.isPayloadTruncated();
+            reservedBytes += reqWrapper.reservedBytes();
         }
 
         byte[] respBytes = new byte[0];
@@ -69,9 +71,14 @@ public final class DispatcherServletAdvice {
         if (response instanceof CapturedPayload respWrapper) {
             respBytes = respWrapper.capturedBytes();
             respTruncated = respWrapper.isPayloadTruncated();
+            reservedBytes += respWrapper.reservedBytes();
         }
 
-        emitCaptured(startNanos, request, response, reqBytes, respBytes, reqTruncated || respTruncated);
+        try {
+            emitCaptured(startNanos, request, response, reqBytes, respBytes, reqTruncated || respTruncated);
+        } finally {
+            SensorBridge.releaseCaptureBytes(reservedBytes);
+        }
     }
 
     public static void emitCaptured(

@@ -124,3 +124,23 @@ def test_offer_does_not_wait_for_item_cleanup():
         assert clearing.result() == 1
     assert buf.size() == int(accepted)
     assert buf.dropped_events_total == int(not accepted)
+
+
+def test_buffer_estimates_utf8_bytes_and_tracks_pressure():
+    from argus_python.telemetry import TelemetryEvent
+
+    buf = TelemetryBuffer(capacity=8, max_bytes=1000)
+    assert buf.is_under_byte_pressure() is False
+    ev = TelemetryEvent.create(
+        http_method="GET",
+        route_template="/hdr",
+        path="/hdr",
+        response_status=200,
+        duration_nanos=1,
+        request_headers={"x-emoji": "🚀" * 130},
+    )
+    assert buf.offer(ev) is True
+    assert buf.current_bytes >= 520
+    assert buf.is_under_byte_pressure() is True
+    buf.drain_to(1)
+    assert buf.is_under_byte_pressure() is False

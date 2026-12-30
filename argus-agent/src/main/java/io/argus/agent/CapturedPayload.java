@@ -8,4 +8,8 @@ public interface CapturedPayload {
     byte[] capturedBytes();
 
     boolean isPayloadTruncated();
+
+    default int reservedBytes() {
+        return 0;
+    }
 }

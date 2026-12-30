@@ -33,6 +33,7 @@ public final class ArgusPayloadWrappers {
         private final ByteArrayOutputStream buffer = new ByteArrayOutputStream(256);
         private boolean truncated = false;
         private int activeCap = MAX_PAYLOAD_BYTES;
+        private int reserved = 0;
 
         private int resolvedCap() {
             int curSize = buffer.size();
@@ -43,9 +44,18 @@ public final class ArgusPayloadWrappers {
             return activeCap;
         }
 
+        private void syncReservation() {
+            int curSize = buffer.size();
+            if (curSize > reserved) {
+                SensorBridge.reserveCaptureBytes(curSize - reserved);
+                reserved = curSize;
+            }
+        }
+
         synchronized void append(int b) {
             if (buffer.size() < resolvedCap()) {
                 buffer.write(b);
+                syncReservation();
             } else {
                 truncated = true;
             }
@@ -59,6 +69,7 @@ public final class ArgusPayloadWrappers {
             if (remaining > 0) {
                 int toCopy = Math.min(len, remaining);
                 buffer.write(bytes, off, toCopy);
+                syncReservation();
                 if (len > remaining) {
                     truncated = true;
                 }
@@ -73,6 +84,10 @@ public final class ArgusPayloadWrappers {
 
         synchronized boolean isTruncated() {
             return truncated;
+        }
+
+        synchronized int reservedBytes() {
+            return reserved;
         }
 
         synchronized void reset() {
@@ -158,6 +173,11 @@ public final class ArgusPayloadWrappers {
 
         public boolean isPayloadTruncated() {
             return capture.isTruncated();
+        }
+
+        @Override
+        public int reservedBytes() {
+            return capture.reservedBytes();
         }
     }
 
@@ -276,6 +296,11 @@ public final class ArgusPayloadWrappers {
 
         public boolean isPayloadTruncated() {
             return capture.isTruncated();
+        }
+
+        @Override
+        public int reservedBytes() {
+            return capture.reservedBytes();
         }
     }
 }
