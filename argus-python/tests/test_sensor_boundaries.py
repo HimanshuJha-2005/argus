@@ -80,10 +80,10 @@ async def test_failed_startup_cleans_up():
 
 @pytest.mark.asyncio
 async def test_sensor_applies_breaker_config(monkeypatch):
-    async def unavailable(*args, **kwargs):
+    def unavailable(*args, **kwargs):
         raise httpx.ConnectError("offline")
 
-    monkeypatch.setattr(httpx.AsyncClient, "post", unavailable)
+    monkeypatch.setattr(httpx.AsyncClient, "stream", unavailable)
     sensor = ArgusASGIMiddleware(FastAPI(), config=SensorConfig(failure_threshold=1, cooldown_seconds=0, enable_exporter=False))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=sensor), base_url="http://test") as client:
         await client.get("/")
