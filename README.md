@@ -26,8 +26,6 @@ Attaches inside Spring Boot (`-javaagent`) and FastAPI (ASGI) during testing, st
 
 </div>
 
-https://github.com/user-attachments/assets/80c27f91-c9a7-48f5-8e48-9027d689a076
-
 ---
 
 ## Why Runtime
