@@ -188,3 +188,56 @@ def test_scanners_tighten_publishable_keys_aadhaar_verhoeff_and_hex_ids():
     hex_hits = scan_high_entropy(f'{{"hmac_key":"{hmac_hex}"}}')
     assert len(hex_hits) == 1
     assert hex_hits[0].description == "High-Entropy Hex Secret"
+
+
+def test_wave2_bfs_escapes_urldecode_modern_rules_entropy_fp_and_schema_cap():
+    import base64
+
+    # 1. BFS JSON traversal + truncated JSON \uXXXX escape fallback
+    pad = ",".join(f'"p{i}"' for i in range(1200))
+    bfs_json = '{"k":"\\u0073k' + '_live_bfs_escaped_00000000001","pad":[' + pad + ']}'
+    bfs_report = PayloadInspector().inspect(bfs_json.encode("utf-8"))
+    assert any("Stripe" in f.description for f in bfs_report.findings)
+
+    trunc_esc = '{"k":"\\u0073k' + '_live_trunc_escaped_0000001","bad":'
+    trunc_report = PayloadInspector().inspect(trunc_esc.encode("utf-8"))
+    assert any("Stripe" in f.description for f in trunc_report.findings)
+
+    # 2. URL-encoded form/payload scanning
+    url_payload = b"email=alice%40example.com&tok=%73k" + b"_live_url_encoded_0000000001"
+    url_report = PayloadInspector().inspect(url_payload)
+    assert any(f.description == "Email Address" for f in url_report.findings)
+    assert any("Stripe" in f.description for f in url_report.findings)
+
+    # 3. Modern secret rules & IBAN / toll-free phones
+    secrets_blob = " ".join(
+        [
+            "sk" + "-ant-api03-AbCdEf1234567890AbCdEf12",
+            "sk" + "-proj-AbCdEf1234567890AbCdEf12",
+            "hf_" + "AbCdEf1234567890AbCdEf1234",
+            "npm_" + "AbCdEf1234567890AbCdEf123456789012",
+            "pypi-" + "AgEIcHlwaS5vcmcCJDEyMzQ1Njc4OTAxMjM0NTY",
+            "SG." + "abcdefghijklmnop.qrstuvwxyz0123456789",
+            "SK" + "0123456789abcdef0123456789abcdef",
+            "AccountKey=dGhpcyBpcyBhIHNhbXBsZSBhY2NvdW50IGtleSBmb3IgdGVzdHM=",
+            "Authorization: Basic dXNlcjpzZWNyZXRwYXNzd29yZA==",
+            "jdbc:postgresql://localhost:5432/app?user=svc&password=sup3rSecretPass!",
+        ]
+    )
+    sec_descs = {f.description for f in scan_secrets(secrets_blob)}
+    assert len(sec_descs) >= 9
+    pii_descs = {f.description for f in scan_pii("iban=DE89370400440532013000 phone=1-800-555-0199")}
+    assert "IBAN" in " | ".join(pii_descs)
+    assert "Phone Number" in pii_descs
+
+    # 4. Entropy false-positive suppression: sha256 digest & plain English base64 prose
+    sha = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    prose_b64 = base64.b64encode(b"Hello world, this is a normal non-secret payload!").decode("ascii")
+    assert scan_high_entropy(f"sha256: {sha} data={prose_b64}") == []
+
+    # 5. Capped >100 findings must NOT wipe valid inferred JSON schema
+    many_emails = {f"u{i}": f"user{i}@example.com" for i in range(110)}
+    import json
+    cap_report = PayloadInspector().inspect(json.dumps(many_emails).encode("utf-8"))
+    assert cap_report.inferred_schema.get("type") == "object"
+    assert cap_report.findings_suppressed > 0

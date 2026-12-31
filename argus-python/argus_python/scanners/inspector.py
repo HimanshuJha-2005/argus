@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import re
+from collections import deque
+from urllib.parse import unquote_plus
 
 from argus_python.scanners.entropy import iter_entropy_matches
 from argus_python.scanners.models import (
@@ -25,20 +28,28 @@ _SEVERITY_RANK = {
 }
 
 
-def _iter_json_strings(node: object, max_strings: int = 1024) -> tuple[list[str], bool]:
-    """Iteratively extracts string keys and values from parsed JSON without recursion.
+_PERCENT_HEX_RE = re.compile(r"%[0-9a-fA-F]{2}")
+_UNICODE_ESC_RE = re.compile(r"\\u([0-9a-fA-F]{4})")
+
+
+def _unescape_raw_unicode(text: str) -> str:
+    return _UNICODE_ESC_RE.sub(lambda m: chr(int(m.group(1), 16)), text)
+
+
+def _iter_json_strings(node: object, max_strings: int = 16384) -> tuple[list[str], bool]:
+    """Iteratively extracts string keys and values via BFS without recursion.
 
     Returns (strings, truncated). Handles tuples produced by object_pairs_hook so
     duplicate object keys cannot hide earlier escaped values.
     """
     out: list[str] = []
-    stack: list[object] = [node]
+    queue: deque[object] = deque([node])
     truncated = False
-    while stack:
+    while queue:
         if len(out) >= max_strings:
             truncated = True
             break
-        cur = stack.pop()
+        cur = queue.popleft()
         if isinstance(cur, str):
             if cur:
                 out.append(cur)
@@ -49,9 +60,9 @@ def _iter_json_strings(node: object, max_strings: int = 1024) -> tuple[list[str]
                         truncated = True
                         break
                     out.append(k)
-                stack.append(v)
+                queue.append(v)
         elif isinstance(cur, (list, tuple)):
-            stack.extend(cur)
+            queue.extend(cur)
     return out, truncated
 
 
@@ -133,6 +144,11 @@ class PayloadInspector:
 
         _scan_text(text, record_spans=True)
 
+        if _PERCENT_HEX_RE.search(text):
+            decoded_url = unquote_plus(text)
+            if decoded_url != text:
+                _scan_text(decoded_url, record_spans=False)
+
         stripped_text = text.lstrip()
         if "\\" in text and stripped_text.startswith(("{", "[", '"')):
             try:
@@ -146,6 +162,8 @@ class PayloadInspector:
                     inspection_truncated = True
                 for decoded_str in decoded_strings:
                     _scan_text(decoded_str, record_spans=False)
+            elif "\\u" in text:
+                _scan_text(_unescape_raw_unicode(text), record_spans=False)
 
         schema: dict[str, object] = {}
         if self.policy.infer_schema:
@@ -162,7 +180,7 @@ class PayloadInspector:
             has_leaks=bool(findings),
             findings=tuple(findings),
             inferred_schema=schema,
-            inspection_truncated=inspection_truncated or cap_suppressed > 0,
+            inspection_truncated=inspection_truncated,
             findings_suppressed=dedup_suppressed + cap_suppressed,
         )
 

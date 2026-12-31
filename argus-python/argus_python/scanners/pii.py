@@ -74,6 +74,15 @@ def _verhoeff_valid(raw: str) -> bool:
     return checksum == 0
 
 
+def _iban_valid(raw: str) -> bool:
+    clean = raw.strip().upper()
+    if not (15 <= len(clean) <= 34):
+        return False
+    rearranged = clean[4:] + clean[:4]
+    num_str = "".join(ch if ch.isdigit() else str(ord(ch) - 55) for ch in rearranged)
+    return int(num_str) % 97 == 1
+
+
 def _is_likely_payment_card(raw: str) -> bool:
     clean = re.sub(r"\D", "", raw)
     if not luhn_valid(clean):
@@ -145,6 +154,13 @@ PII_RULES: tuple[PiiRule, ...] = (
         validator=_verhoeff_valid,
     ),
     PiiRule(
+        re.compile(r"[A-Z]{2}\d{2}[A-Za-z0-9]{11,30}"),
+        "International Bank Account Number (IBAN)",
+        Severity.HIGH,
+        boundary="alnum",
+        validator=_iban_valid,
+    ),
+    PiiRule(
         re.compile(
             r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?){0,10}\.[A-Za-z]{2,24}"
         ),
@@ -168,7 +184,7 @@ PII_RULES: tuple[PiiRule, ...] = (
         required_char="(",
     ),
     PiiRule(
-        re.compile(r"\d{3}(?:[ .-]\d{3}[ .-]\d{4}|\d{2}[ .-]\d{5}|\d{7})"),
+        re.compile(r"(?:1[ .-]\d{3}[ .-]\d{3}[ .-]\d{4}|\d{3}(?:[ .-]\d{3}[ .-]\d{4}|\d{2}[ .-]\d{5}|\d{7}))"),
         "Phone Number",
         Severity.LOW,
         boundary="phone",

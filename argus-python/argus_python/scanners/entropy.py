@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import math
 import re
 from collections import Counter
@@ -18,7 +19,7 @@ from argus_python.scanners.models import (
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 _LOWER_HEX_128_RE = re.compile(r"^[0-9a-f]{32}$")
 _HEX_ONLY_RE = re.compile(r"^[0-9a-fA-F]{32,}$")
-_TOKEN_RE = re.compile(r"[A-Za-z0-9+/=_-]{20,}")
+_TOKEN_RE = re.compile(r"[A-Za-z0-9+/_-]+={0,2}")
 
 
 def shannon_entropy(text: str) -> float:
@@ -30,10 +31,34 @@ def shannon_entropy(text: str) -> float:
     return -sum((count / length) * math.log2(count / length) for count in counts.values())
 
 
+_DIGEST_PREFIX_LABELS = ("sha256", "sha-256", "sha512", "sha-512", "digest", "checksum", "integrity")
+
+
+def _is_labeled_digest_context(text: str, start: int) -> bool:
+    ctx = text[max(0, start - 24) : start].lower()
+    return any(lbl in ctx for lbl in _DIGEST_PREFIX_LABELS)
+
+
+def _is_readable_base64_prose(token: str) -> bool:
+    if not token.endswith("=") and len(token) % 4 != 0:
+        return False
+    try:
+        decoded = base64.urlsafe_b64decode(token) if ("-" in token or "_" in token) else base64.b64decode(token, validate=True)
+    except Exception:
+        return False
+    if len(decoded) < 4:
+        return False
+    try:
+        text = decoded.decode("ascii")
+    except UnicodeDecodeError:
+        return False
+    return " " in text and all((32 <= ord(c) < 127 or c in "\r\n\t") for c in text)
+
+
 def _is_false_positive(token: str) -> bool:
     if _UUID_RE.match(token):
         return True
-    if token.startswith(("http_", "https_", "urn_", "sha256_", "sha1_", "md5_")):
+    if token.startswith(("http_", "https_", "urn_", "sha256_", "sha1_", "md5_", "pk_live_", "pk_test_")):
         return True
     if len(set(token)) < 8:
         return True
@@ -69,11 +94,11 @@ def iter_entropy_matches(
         if spans_overlap_sorted(start, end, occupied):
             continue
         token = match.group(0)
-        if token in seen or _is_false_positive(token):
+        if len(token) < 20 or token in seen or _is_false_positive(token):
             continue
         if _HEX_ONLY_RE.match(token):
             # 32-char lowercase hex values are routinely OTel trace IDs, unhyphenated UUIDs, or MD5 digests
-            if _LOWER_HEX_128_RE.match(token):
+            if _LOWER_HEX_128_RE.match(token) or _is_labeled_digest_context(text, start):
                 continue
             if shannon_entropy(token) >= 3.6:
                 seen.add(token)
@@ -89,7 +114,7 @@ def iter_entropy_matches(
                 )
             continue
 
-        if shannon_entropy(token) >= min_entropy:
+        if shannon_entropy(token) >= min_entropy and not _is_readable_base64_prose(token):
             seen.add(token)
             yield (
                 start,
