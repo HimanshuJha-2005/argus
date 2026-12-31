@@ -726,3 +726,117 @@ def test_collector_scans_query_params_and_handles_client_disconnect():
 
     msgs = asyncio.run(call_guard_disconnect())
     assert msgs and msgs[0]["status"] == 499
+
+
+def test_collector_wave2_openapi31_constraints_form_schema_nan_and_multi_service_spec():
+    state = CollectorState()
+    app = create_collector_app(state)
+    client = TestClient(app)
+
+    # 1. NaN JSON rejected cleanly with 422 (never dropped silently with 200)
+    nan_res = client.post(
+        "/v1/telemetry",
+        content='{"service":"s","events":[{"http_method":"GET","route_template":"/x","duration_nanos":NaN}]}',
+        headers={"Content-Type": "application/json"},
+    )
+    assert nan_res.status_code == 422
+
+    # 2. OpenAPI 3.1 enum, const, prefixItems, patternProperties, required parameters, and form-urlencoded requestBody
+    client.post(
+        "/v1/contract",
+        json={
+            "openapi": "3.1.0",
+            "paths": {
+                "/submit": {
+                    "post": {
+                        "parameters": [
+                            {"name": "x-api-version", "in": "header", "required": True, "schema": {"type": "string"}},
+                        ],
+                        "requestBody": {
+                            "content": {
+                                "application/x-www-form-urlencoded": {
+                                    "schema": {
+                                        "type": "object",
+                                        "required": ["grant_type"],
+                                        "properties": {"grant_type": {"type": "string"}},
+                                    }
+                                }
+                            }
+                        },
+                        "responses": {
+                            "200": {
+                                "description": "OK",
+                                "content": {
+                                    "application/json": {
+                                        "schema": {
+                                            "type": "object",
+                                            "properties": {
+                                                "mode": {"enum": ["fast", "safe"]},
+                                                "ver": {"const": 2},
+                                                "pair": {"type": "array", "prefixItems": [{"type": "string"}, {"type": "integer"}]},
+                                                "metrics": {"type": "object", "patternProperties": {"^x_": {"type": "integer"}}},
+                                            },
+                                        }
+                                    }
+                                },
+                            }
+                        },
+                    }
+                }
+            },
+        },
+    )
+
+    # Clean form-urlencoded request + valid enum/const/prefixItems/patternProperties + required header -> NO drift
+    ev_clean = TelemetryEvent.create(
+        http_method="POST",
+        route_template="/submit",
+        path="/submit",
+        response_status=200,
+        duration_nanos=10_000,
+        request_headers={"content-type": "application/x-www-form-urlencoded", "x-api-version": "2026-01"},
+        response_headers={"content-type": "application/json"},
+        request_payload=b"grant_type=client_credentials",
+        response_payload=b'{"mode":"fast","ver":2,"pair":["ok",7],"metrics":{"x_hits":3}}',
+    )
+    client.post("/v1/telemetry", json={"service": "form-svc", "runtime": "python", "events": [ev_clean.to_wire_dict()]})
+    ep_ok = client.get("/v1/topology?service=form-svc").json()["endpoints"][0]
+    assert ep_ok["has_drift"] is False, ep_ok["drift_reasons"]
+
+    # Violate missing required header + bad prefixItems/patternProperties/type
+    ev_bad = TelemetryEvent.create(
+        http_method="POST",
+        route_template="/submit",
+        path="/submit",
+        response_status=200,
+        duration_nanos=10_000,
+        request_headers={"content-type": "application/x-www-form-urlencoded"},
+        response_headers={"content-type": "application/json"},
+        request_payload=b"grant_type=client_credentials",
+        response_payload=b'{"mode":123,"ver":"wrong","pair":[99,"oops"],"metrics":{"x_hits":"bad"}}',
+    )
+    client.post("/v1/telemetry", json={"service": "form-bad", "runtime": "python", "events": [ev_bad.to_wire_dict()]})
+    ep_bad = client.get("/v1/topology?service=form-bad").json()["endpoints"][0]
+    assert ep_bad["has_drift"] is True
+    reasons = " | ".join(ep_bad["drift_reasons"])
+    assert "x-api-version" in reasons
+    assert "metrics.x_hits" in reasons
+
+    # 3. build_openapi() without ?service= preserves statuses across colliding services on same path
+    client.post(
+        "/v1/telemetry",
+        json={
+            "service": "svc-a",
+            "events": [TelemetryEvent.create(http_method="GET", route_template="/ping", path="/ping", response_status=200, duration_nanos=1).to_wire_dict()],
+        },
+    )
+    client.post(
+        "/v1/telemetry",
+        json={
+            "service": "svc-b",
+            "events": [TelemetryEvent.create(http_method="GET", route_template="/ping", path="/ping", response_status=201, duration_nanos=1).to_wire_dict()],
+        },
+    )
+    merged_spec = client.get("/v1/openapi.json").json()
+    assert "200" in merged_spec["paths"]["/ping"]["get"]["responses"]
+    assert "201" in merged_spec["paths"]["/ping"]["get"]["responses"]

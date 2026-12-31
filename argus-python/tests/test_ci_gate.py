@@ -307,3 +307,12 @@ def test_ci_gate_rejects_empty_or_invalid_policy_rules(tmp_path: Path):
     bad_file.write_text(json.dumps({"ignore_alerts": [{}]}), encoding="utf-8")
     with pytest.raises(ValueError):
         gate.load_policy(bad_file)
+
+
+def test_gate_ignore_routes_matches_template_with_or_without_method():
+    from argus_python import gate
+
+    topo = {"kpis": {"shadow_endpoints": 0}, "endpoints": [{"endpoint": "GET /users/{id}"}]}
+    alerts = [{"endpoint": "GET /users/{id}", "category": "PII_LEAK", "severity": "HIGH", "description": "Email"}]
+    policy = {"ignore_routes": ["/users/*"]}
+    assert gate.evaluate_gate(topology=topo, alerts=alerts, policy=policy) == 0

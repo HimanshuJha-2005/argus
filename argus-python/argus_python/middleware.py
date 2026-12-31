@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from dataclasses import asdict, dataclass, is_dataclass
 from typing import Any, Awaitable, Callable
@@ -22,6 +23,24 @@ from argus_python.scanners.models import InspectionPolicy
 from argus_python.telemetry import MAX_PAYLOAD_BYTES, TelemetryEvent
 
 ASGIApp = Callable[[dict[str, Any], Callable[..., Awaitable[Any]], Callable[..., Awaitable[Any]]], Awaitable[None]]
+_FALLBACK_UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+_FALLBACK_HEX_RE = re.compile(r"^[0-9a-fA-F]{24,}$")
+_FALLBACK_NUM_RE = re.compile(r"^\d+$")
+
+
+def _normalize_fallback_path(raw_path: str) -> str:
+    if not raw_path or raw_path == "/":
+        return raw_path or "/_unmatched"
+    parts = raw_path.split("/")
+    normalized = [
+        "{id}"
+        if (_FALLBACK_NUM_RE.match(seg) or _FALLBACK_UUID_RE.match(seg) or _FALLBACK_HEX_RE.match(seg))
+        else seg
+        for seg in parts
+    ]
+    return "/".join(normalized) or "/_unmatched"
 _QUERY_INSPECTOR = PayloadInspector(
     InspectionPolicy(scan_secrets=True, scan_pii=True, scan_entropy=False, infer_schema=False)
 )
@@ -108,7 +127,7 @@ def _extract_route_template(scope: dict[str, Any], *, status_code: int = 200) ->
         return template
     if status_code == 404:
         return "/_unmatched"
-    return raw_path or "/_unmatched"
+    return _normalize_fallback_path(raw_path)
 
 
 def _extract_auth_context(scope: dict[str, Any]) -> tuple[str, tuple[str, ...]]:

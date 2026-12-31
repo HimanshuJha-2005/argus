@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from typing import Any, Literal
+from urllib.parse import parse_qs
 
 from argus_python.scanners.entropy import iter_entropy_matches
 from argus_python.scanners.pii import iter_pii_matches
@@ -378,6 +379,7 @@ def _build_schema_iterative(
 def infer_schema_observation(
     payload: str | bytes | None,
     *,
+    media_type: str = "application/json",
     max_depth: int = DEFAULT_MAX_SCHEMA_DEPTH,
     max_bytes: int = DEFAULT_MAX_SCHEMA_BYTES,
     max_array_items: int = DEFAULT_MAX_ARRAY_ITEMS,
@@ -415,6 +417,25 @@ def infer_schema_observation(
     stripped = text.lstrip()
     if not stripped:
         return SchemaInferenceResult(schema={}, status="empty")
+
+    norm_media = media_type.split(";", 1)[0].strip().lower()
+    if norm_media == "application/x-www-form-urlencoded":
+        parsed_form = parse_qs(stripped, keep_blank_values=True)
+        form_props: dict[str, Any] = {}
+        form_keys: list[str] = []
+        for raw_k, vals in sorted(parsed_form.items())[: max(1, max_object_keys)]:
+            safe_k = "<redacted_key>" if _is_sensitive_property_name(raw_k) else raw_k
+            if safe_k not in form_props:
+                form_keys.append(safe_k)
+            form_props[safe_k] = (
+                {"type": "array", "items": {"type": "string"}}
+                if len(vals) > 1
+                else {"type": "string"}
+            )
+        form_schema: dict[str, Any] = {"type": "object", "properties": form_props}
+        if form_keys:
+            form_schema["required"] = form_keys
+        return SchemaInferenceResult(schema=form_schema, status="valid_json", depth_reached=1)
 
     try:
         parsed = json.loads(stripped, parse_constant=_reject_nonstandard_json)
@@ -475,9 +496,16 @@ class SchemaAccumulator:
         self._observation_count = 0
         self._ignored_count = 0
 
-    def observe(self, payload: str | bytes | None, *, is_truncated: bool = False) -> SchemaInferenceResult:
+    def observe(
+        self,
+        payload: str | bytes | None,
+        *,
+        media_type: str = "application/json",
+        is_truncated: bool = False,
+    ) -> SchemaInferenceResult:
         result = infer_schema_observation(
             payload,
+            media_type=media_type,
             max_depth=self._max_depth,
             max_bytes=self._max_bytes,
             is_truncated=is_truncated,

@@ -8,6 +8,7 @@ import json
 import math
 import os
 import queue
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -24,7 +25,7 @@ from starlette.requests import ClientDisconnect
 from argus_python.config import FRAMEWORK_DOC_PATHS
 from argus_python.scanners.inspector import PayloadInspector
 from argus_python.scanners.models import InspectionPolicy
-from argus_python.schema import SchemaAccumulator, SchemaInferenceResult
+from argus_python.schema import SchemaAccumulator, SchemaInferenceResult, infer_schema_observation
 
 MAX_BATCH_EVENTS = 1000
 MAX_B64_CHARS = 2_800_000
@@ -73,6 +74,7 @@ class EndpointRecord:
     roles: set[str] = field(default_factory=set)
     tool_callers: set[str] = field(default_factory=set)
     sample_paths: list[str] = field(default_factory=list)
+    observed_header_names: set[str] = field(default_factory=set)
     request_accumulators: dict[str, SchemaAccumulator] = field(default_factory=dict)
     response_accumulators: dict[tuple[int, str], SchemaAccumulator] = field(default_factory=dict)
     leak_count: int = 0
@@ -296,6 +298,7 @@ class CollectorState:
             "http_method": ep.http_method,
             "route_template": ep.route_template,
             "status_codes": set(ep.status_codes),
+            "observed_headers": set(ep.observed_header_names),
             "request_schemas": {
                 media_type: acc.schema
                 for media_type, acc in sorted(ep.request_accumulators.items())
@@ -350,12 +353,19 @@ class CollectorState:
 
     @staticmethod
     def _precompute_schema_observation(
-        raw_bytes: bytes, report: Any, *, is_truncated: bool
+        raw_bytes: bytes,
+        report: Any,
+        *,
+        is_truncated: bool,
+        media_type: str = "application/json",
     ) -> SchemaInferenceResult | None:
         if not raw_bytes:
             return None
         if is_truncated or report.inspection_truncated:
             return SchemaInferenceResult(schema={}, status="truncated", truncated=True)
+        norm_media = media_type.split(";", 1)[0].strip().lower()
+        if norm_media == "application/x-www-form-urlencoded":
+            return infer_schema_observation(raw_bytes, media_type=norm_media, is_truncated=is_truncated)
         if report.inferred_schema:
             return SchemaInferenceResult(schema=report.inferred_schema, status="valid_json", truncated=False)
         return None
@@ -400,8 +410,14 @@ class CollectorState:
             raw_qs = path.split("?", 1)[1]
             if raw_qs:
                 query_findings = self._header_inspector.inspect(unquote_plus(raw_qs)).findings
-        req_obs = self._precompute_schema_observation(req_bytes, req_report, is_truncated=payload_truncated)
-        resp_obs = self._precompute_schema_observation(resp_bytes, resp_report, is_truncated=payload_truncated)
+        req_ct = self._extract_media_type(req_headers)
+        resp_ct = self._extract_media_type(resp_headers)
+        req_obs = self._precompute_schema_observation(
+            req_bytes, req_report, is_truncated=payload_truncated, media_type=req_ct
+        )
+        resp_obs = self._precompute_schema_observation(
+            resp_bytes, resp_report, is_truncated=payload_truncated, media_type=resp_ct
+        )
         return {
             "service": service,
             "runtime": runtime,
@@ -512,6 +528,10 @@ class CollectorState:
                 ep.roles.add(r)
         if path not in ep.sample_paths and len(ep.sample_paths) < 5:
             ep.sample_paths.append(path)
+        for hk in req_headers:
+            hk_norm = str(hk).strip().lower()
+            if hk_norm and (hk_norm in ep.observed_header_names or len(ep.observed_header_names) < MAX_LABELS_PER_ENDPOINT):
+                ep.observed_header_names.add(hk_norm)
 
         tool_caller = self._detect_tool_caller(req_headers)
         if tool_caller and (tool_caller in ep.tool_callers or len(ep.tool_callers) < MAX_LABELS_PER_ENDPOINT):
@@ -524,7 +544,7 @@ class CollectorState:
                 if item["req_obs"] is not None:
                     acc.merge_observation(item["req_obs"])
                 else:
-                    acc.observe(req_bytes, is_truncated=payload_truncated)
+                    acc.observe(req_bytes, media_type=req_ct, is_truncated=payload_truncated)
         if resp_bytes:
             resp_ct = self._extract_media_type(resp_headers)
             resp_key = (status, resp_ct)
@@ -533,7 +553,7 @@ class CollectorState:
                 if item["resp_obs"] is not None:
                     acc.merge_observation(item["resp_obs"])
                 else:
-                    acc.observe(resp_bytes, is_truncated=payload_truncated)
+                    acc.observe(resp_bytes, media_type=resp_ct, is_truncated=payload_truncated)
 
         if payload_truncated or req_report.inspection_truncated or resp_report.inspection_truncated:
             ep.incomplete_inspection_count += 1
@@ -746,6 +766,22 @@ class CollectorState:
             merged["required"] = req
         return merged
 
+    @staticmethod
+    def _value_json_type(value: Any) -> str:
+        if isinstance(value, bool):
+            return "boolean"
+        if isinstance(value, int):
+            return "integer"
+        if isinstance(value, float):
+            return "number"
+        if value is None:
+            return "null"
+        if isinstance(value, dict):
+            return "object"
+        if isinstance(value, list):
+            return "array"
+        return "string"
+
     @classmethod
     def _schema_types(
         cls,
@@ -767,6 +803,11 @@ class CollectorState:
             types.add(raw_type)
         elif isinstance(raw_type, list):
             types.update(str(t) for t in raw_type)
+        if not types:
+            if "const" in resolved:
+                types.add(cls._value_json_type(resolved["const"]))
+            elif isinstance(resolved.get("enum"), list) and resolved["enum"]:
+                types.update(cls._value_json_type(v) for v in resolved["enum"])
         if resolved.get("nullable") is True:
             types.add("null")
         for comb in ("anyOf", "oneOf"):
@@ -854,50 +895,85 @@ class CollectorState:
         if "object" in dec_types and "object" in obs_types:
             dec_props = dec.get("properties")
             obs_props = obs.get("properties")
-            if isinstance(dec_props, dict) and isinstance(obs_props, dict):
+            pattern_props = dec.get("patternProperties")
+            compiled_patterns: list[tuple[re.Pattern[str], Any]] = []
+            if isinstance(pattern_props, dict):
+                for pat_raw, pat_schema in pattern_props.items():
+                    if isinstance(pat_raw, str) and isinstance(pat_schema, dict):
+                        try:
+                            compiled_patterns.append((re.compile(pat_raw), pat_schema))
+                        except re.error:
+                            continue
+            if isinstance(obs_props, dict) and (isinstance(dec_props, dict) or compiled_patterns):
+                safe_dec_props = dec_props if isinstance(dec_props, dict) else {}
                 raw_ap = dec.get("additionalProperties")
                 allow_extra = bool(raw_ap) or (isinstance(raw_ap, dict) and len(raw_ap) == 0)
-                if not allow_extra:
-                    for key in sorted(obs_props):
-                        if key not in dec_props:
-                            field_loc = f"{path}.{key}" if path else key
-                            reasons.append(f"undocumented property '{field_loc}'")
-                elif isinstance(raw_ap, dict) and raw_ap:
-                    for key, obs_child in sorted(obs_props.items()):
-                        if key not in dec_props:
-                            child_loc = f"{path}.{key}" if path else key
-                            reasons.extend(
-                                cls._find_schema_drift(
-                                    contract, raw_ap, obs_child, path=child_loc, seen_refs=next_refs, depth=depth + 1
-                                )
-                            )
-                req_list = dec.get("required")
-                if isinstance(req_list, list):
-                    for req_key in req_list:
-                        if isinstance(req_key, str) and req_key not in obs_props:
-                            field_loc = f"{path}.{req_key}" if path else req_key
-                            reasons.append(f"missing required property '{field_loc}'")
-                for key, obs_child in obs_props.items():
-                    if key in dec_props:
-                        child_loc = f"{path}.{key}" if path else key
+                for key, obs_child in sorted(obs_props.items()):
+                    child_loc = f"{path}.{key}" if path else key
+                    if key in safe_dec_props:
                         reasons.extend(
                             cls._find_schema_drift(
                                 contract,
-                                dec_props[key],
+                                safe_dec_props[key],
                                 obs_child,
                                 path=child_loc,
                                 seen_refs=next_refs,
                                 depth=depth + 1,
                             )
                         )
+                        continue
+                    matched_pat = False
+                    for pat_re, pat_schema in compiled_patterns:
+                        if pat_re.search(key):
+                            matched_pat = True
+                            reasons.extend(
+                                cls._find_schema_drift(
+                                    contract,
+                                    pat_schema,
+                                    obs_child,
+                                    path=child_loc,
+                                    seen_refs=next_refs,
+                                    depth=depth + 1,
+                                )
+                            )
+                    if matched_pat:
+                        continue
+                    if not allow_extra:
+                        reasons.append(f"undocumented property '{child_loc}'")
+                    elif isinstance(raw_ap, dict) and raw_ap:
+                        reasons.extend(
+                            cls._find_schema_drift(
+                                contract, raw_ap, obs_child, path=child_loc, seen_refs=next_refs, depth=depth + 1
+                            )
+                        )
+                req_list = dec.get("required")
+                if isinstance(req_list, list):
+                    for req_key in req_list:
+                        if isinstance(req_key, str) and req_key not in obs_props:
+                            field_loc = f"{path}.{req_key}" if path else req_key
+                            reasons.append(f"missing required property '{field_loc}'")
 
-        if "array" in dec_types and "array" in obs_types and "items" in dec and "items" in obs:
+        if "array" in dec_types and "array" in obs_types and "items" in obs:
             item_loc = f"{path}[]" if path else "[]"
-            reasons.extend(
-                cls._find_schema_drift(
-                    contract, dec["items"], obs["items"], path=item_loc, seen_refs=next_refs, depth=depth + 1
+            if "items" in dec:
+                reasons.extend(
+                    cls._find_schema_drift(
+                        contract, dec["items"], obs["items"], path=item_loc, seen_refs=next_refs, depth=depth + 1
+                    )
                 )
-            )
+            elif isinstance(dec.get("prefixItems"), list) and dec["prefixItems"]:
+                prefix_list = [p for p in dec["prefixItems"] if isinstance(p, dict)]
+                if prefix_list:
+                    reasons.extend(
+                        cls._find_schema_drift(
+                            contract,
+                            {"anyOf": prefix_list},
+                            obs["items"],
+                            path=item_loc,
+                            seen_refs=next_refs,
+                            depth=depth + 1,
+                        )
+                    )
         return reasons
 
     @staticmethod
@@ -933,6 +1009,21 @@ class CollectorState:
         observed_statuses = {str(s) for s in snap["status_codes"]}
 
         reasons: list[str] = []
+        observed_headers = snap.get("observed_headers") or set()
+        raw_params: list[Any] = []
+        if isinstance(path_spec.get("parameters"), list):
+            raw_params.extend(path_spec["parameters"])
+        if isinstance(op_spec.get("parameters"), list):
+            raw_params.extend(op_spec["parameters"])
+        for raw_param in raw_params:
+            param = cls._resolve_schema(contract, raw_param) if isinstance(raw_param, dict) else {}
+            if not param or not param.get("required"):
+                continue
+            p_in = str(param.get("in") or "").lower()
+            p_name = str(param.get("name") or "")
+            if p_in == "header" and p_name and p_name.lower() not in observed_headers:
+                reasons.append(f"missing required header parameter '{p_name}'")
+
         req_body_spec = op_spec.get("requestBody")
         req_schemas: dict[str, dict[str, Any]] = snap["request_schemas"]
         if isinstance(req_body_spec, dict) and req_schemas:
@@ -1191,31 +1282,40 @@ class CollectorState:
         for ep_service, ep_method, ep_template, statuses, req_schemas, resp_schemas in snapshots:
             path_item = paths.setdefault(ep_template, {})
             method_key = ep_method.lower()
-            if method_key in path_item:
-                continue
-            operation: dict[str, Any] = {
-                "summary": f"{ep_method} {ep_template}",
-                "x-argus-service": ep_service,
-                "responses": {},
-            }
+            operation = path_item.get(method_key)
+            if operation is None:
+                operation = {
+                    "summary": f"{ep_method} {ep_template}",
+                    "x-argus-service": ep_service,
+                    "responses": {},
+                }
+                path_item[method_key] = operation
+            elif operation.get("x-argus-service") != ep_service:
+                services_list = operation.setdefault("x-argus-services", [operation.get("x-argus-service")])
+                if ep_service not in services_list:
+                    services_list.append(ep_service)
             req_content = {
                 media_type: {"schema": schema}
                 for media_type, schema in req_schemas.items()
                 if schema
             }
             if req_content:
-                operation["requestBody"] = {"content": req_content}
+                existing_rc = operation.setdefault("requestBody", {}).setdefault("content", {})
+                for mt, entry in req_content.items():
+                    existing_rc.setdefault(mt, entry)
             by_status: dict[int, dict[str, Any]] = {}
             for (st, media_type), schema in resp_schemas.items():
                 if schema:
                     by_status.setdefault(st, {})[media_type] = {"schema": schema}
             for status in statuses:
-                resp_obj: dict[str, Any] = {"description": f"Observed HTTP {status}"}
+                resp_obj: dict[str, Any] = operation["responses"].setdefault(
+                    str(status), {"description": f"Observed HTTP {status}"}
+                )
                 resp_content = by_status.get(status)
                 if resp_content:
-                    resp_obj["content"] = resp_content
-                operation["responses"][str(status)] = resp_obj
-            path_item[method_key] = operation
+                    existing_c = resp_obj.setdefault("content", {})
+                    for mt, entry in resp_content.items():
+                        existing_c.setdefault(mt, entry)
 
         return {
             "openapi": "3.1.0",
@@ -1296,7 +1396,18 @@ def create_collector_app(
                             chunks.append(chunk)
                     except ClientDisconnect:
                         return JSONResponse(status_code=499, content={"detail": "Client Closed Request"})
-                    request._body = b"".join(chunks)
+                    raw_body = b"".join(chunks)
+                    if b"NaN" in raw_body or b"Infinity" in raw_body:
+                        try:
+                            json.loads(
+                                raw_body.decode("utf-8"),
+                                parse_constant=lambda c: (_ for _ in ()).throw(
+                                    ValueError(f"Non-standard JSON constant not allowed: {c}")
+                                ),
+                            )
+                        except (ValueError, UnicodeDecodeError) as exc:
+                            return JSONResponse(status_code=422, content={"detail": str(exc)})
+                    request._body = raw_body
         return await call_next(request)
 
     @app.get("/health")

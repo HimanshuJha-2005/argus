@@ -637,3 +637,22 @@ async def test_captures_query_string_and_websocket_sessions():
     assert b"hello" in events[1].request_payload
     assert b"sk_live_" in events[1].response_payload
     assert wrapped._in_flight_capture_bytes == 0
+
+
+@pytest.mark.asyncio
+async def test_raw_asgi_path_normalization_prevents_cardinality_explosion():
+    buf = TelemetryBuffer(capacity=128)
+
+    async def raw_app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"{}", "more_body": False})
+
+    wrapped = ArgusASGIMiddleware(raw_app, buffer=buf, enable_exporter=False)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=wrapped), base_url="http://test") as client:
+        for i in range(10):
+            await client.get(f"/raw/items/{i}")
+        await client.get("/raw/users/550e8400-e29b-41d4-a716-446655440000")
+        await client.get("/raw/tokens/0123456789abcdef0123456789abcdef")
+
+    templates = {e.route_template for e in buf.drain_to(32)}
+    assert templates == {"/raw/items/{id}", "/raw/users/{id}", "/raw/tokens/{id}"}

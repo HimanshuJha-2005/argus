@@ -172,7 +172,11 @@ def filter_alerts(alerts: list[dict[str, Any]], policy: dict[str, Any] | None = 
         if str(alert.get("category") or "") in ignore_categories:
             continue
         ep = str(alert.get("endpoint") or "")
-        if any(fnmatch.fnmatch(ep, pat) for pat in ignore_routes):
+        ep_route = ep.split(" ", 1)[1] if " " in ep else ""
+        if any(
+            fnmatch.fnmatch(ep, pat) or (ep_route and fnmatch.fnmatch(ep_route, pat))
+            for pat in ignore_routes
+        ):
             continue
         if any(_rule_matches(alert, rule) for rule in ignore_rules):
             continue

@@ -38,6 +38,12 @@ _SENSITIVE_HEADER_MARKERS: tuple[str, ...] = (
     "private-key",
     "authorization",
     "cookie",
+    "auth",
+    "jwt",
+    "bearer",
+    "session",
+    "signature",
+    "hmac",
 )
 
 SAFE_HEADER_ALLOWLIST: frozenset[str] = frozenset(

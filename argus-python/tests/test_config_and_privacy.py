@@ -145,3 +145,21 @@ def test_sanitize_request_with_auth_modes_and_duplicates():
     assert no_p == ""
     assert no_r == ()
     assert "x-trace-id" in no_auth_headers
+
+
+def test_privacy_redacts_extended_auth_jwt_bearer_session_and_hmac_headers():
+    policy = PrivacyPolicy.standard()
+    sanitized = policy.sanitize_headers(
+        [
+            (b"x-custom-auth", b"raw-auth"),
+            (b"x-jwt", b"eyJaaa.bbb.ccc"),
+            (b"x-bearer", b"tok-123"),
+            (b"x-session", b"sess-xyz"),
+            (b"x-hmac-sig", b"deadbeef"),
+            (b"x-signature", b"sig-123"),
+            (b"x-principal-id", b"usr_42"),
+        ]
+    )
+    for sensitive in ("x-custom-auth", "x-jwt", "x-bearer", "x-session", "x-hmac-sig", "x-signature"):
+        assert sanitized[sensitive] == "[REDACTED]"
+    assert sanitized["x-principal-id"] == "usr_42"
