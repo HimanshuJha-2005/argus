@@ -12,4 +12,8 @@ public interface CapturedPayload {
     default int reservedBytes() {
         return 0;
     }
+
+    default int consumeReservedBytes() {
+        return reservedBytes();
+    }
 }

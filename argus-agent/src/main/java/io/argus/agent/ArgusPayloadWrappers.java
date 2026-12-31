@@ -21,7 +21,9 @@ import java.nio.charset.Charset;
 import java.nio.charset.CharsetEncoder;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.util.Enumeration;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * Non-blocking Servlet request and response tee wrappers with adaptive L1 (256 KB) / L2 (2 MB) bounds.
@@ -65,6 +67,7 @@ public final class ArgusPayloadWrappers {
         private boolean truncated = false;
         private int activeCap = MAX_PAYLOAD_BYTES;
         private int reserved = 0;
+        private boolean released = false;
 
         private int resolvedCap() {
             int curSize = buffer.size();
@@ -76,11 +79,25 @@ public final class ArgusPayloadWrappers {
         }
 
         private void syncReservation() {
+            if (released) {
+                return;
+            }
             int curSize = buffer.size();
             if (curSize > reserved) {
                 SensorBridge.reserveCaptureBytes(curSize - reserved);
                 reserved = curSize;
             }
+        }
+
+        synchronized boolean isEmpty() {
+            return buffer.size() == 0 && !truncated;
+        }
+
+        synchronized int consumeReservation() {
+            int r = reserved;
+            reserved = 0;
+            released = true;
+            return r;
         }
 
         synchronized void append(int b) {
@@ -132,9 +149,85 @@ public final class ArgusPayloadWrappers {
         private final BoundedCaptureBuffer capture = new BoundedCaptureBuffer();
         private ServletInputStream wrappedStream;
         private BufferedReader wrappedReader;
+        private boolean formCaptured = false;
 
         public ArgusRequestWrapper(HttpServletRequest request) {
             super(request);
+        }
+
+        private void captureFormParametersIfNeeded() {
+            if (formCaptured) {
+                return;
+            }
+            formCaptured = true;
+            if (!capture.isEmpty()) {
+                return;
+            }
+            String ct = getContentType();
+            if (ct == null || ct.isBlank()) {
+                return;
+            }
+            String media = ct.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
+            if (!"application/x-www-form-urlencoded".equals(media)) {
+                return;
+            }
+            Map<String, String[]> params = super.getParameterMap();
+            if (params == null || params.isEmpty()) {
+                return;
+            }
+            StringBuilder sb = new StringBuilder();
+            for (Map.Entry<String, String[]> entry : params.entrySet()) {
+                String key = entry.getKey();
+                String[] vals = entry.getValue();
+                if (key == null || vals == null) {
+                    continue;
+                }
+                String encKey = java.net.URLEncoder.encode(key, StandardCharsets.UTF_8);
+                for (String v : vals) {
+                    if (sb.length() > 0) {
+                        sb.append('&');
+                    }
+                    sb.append(encKey)
+                            .append('=')
+                            .append(v == null ? "" : java.net.URLEncoder.encode(v, StandardCharsets.UTF_8));
+                    if (sb.length() >= MAX_PAYLOAD_BYTES + 16) {
+                        break;
+                    }
+                }
+                if (sb.length() >= MAX_PAYLOAD_BYTES + 16) {
+                    break;
+                }
+            }
+            byte[] encoded = sb.toString().getBytes(StandardCharsets.UTF_8);
+            capture.append(encoded, 0, encoded.length);
+        }
+
+        @Override
+        public String getParameter(String name) {
+            String value = super.getParameter(name);
+            captureFormParametersIfNeeded();
+            return value;
+        }
+
+        @Override
+        public Map<String, String[]> getParameterMap() {
+            Map<String, String[]> map = super.getParameterMap();
+            captureFormParametersIfNeeded();
+            return map;
+        }
+
+        @Override
+        public Enumeration<String> getParameterNames() {
+            Enumeration<String> names = super.getParameterNames();
+            captureFormParametersIfNeeded();
+            return names;
+        }
+
+        @Override
+        public String[] getParameterValues(String name) {
+            String[] values = super.getParameterValues(name);
+            captureFormParametersIfNeeded();
+            return values;
         }
 
         @Override
@@ -211,15 +304,48 @@ public final class ArgusPayloadWrappers {
         public int reservedBytes() {
             return capture.reservedBytes();
         }
+
+        @Override
+        public int consumeReservedBytes() {
+            return capture.consumeReservation();
+        }
     }
 
     public static final class ArgusResponseWrapper extends HttpServletResponseWrapper implements CapturedPayload {
         private final BoundedCaptureBuffer capture = new BoundedCaptureBuffer();
         private ServletOutputStream wrappedStream;
         private PrintWriter wrappedWriter;
+        private volatile boolean skipCheckDirty = true;
+        private volatile boolean cachedSkip = false;
 
         public ArgusResponseWrapper(HttpServletResponse response) {
             super(response);
+        }
+
+        private boolean isResponseSkipped() {
+            if (skipCheckDirty) {
+                cachedSkip = shouldSkipBody(getContentType(), getHeader("Content-Encoding"));
+                skipCheckDirty = false;
+            }
+            return cachedSkip;
+        }
+
+        @Override
+        public void setContentType(String type) {
+            skipCheckDirty = true;
+            super.setContentType(type);
+        }
+
+        @Override
+        public void setHeader(String name, String value) {
+            skipCheckDirty = true;
+            super.setHeader(name, value);
+        }
+
+        @Override
+        public void addHeader(String name, String value) {
+            skipCheckDirty = true;
+            super.addHeader(name, value);
         }
 
         @Override
@@ -231,7 +357,7 @@ public final class ArgusPayloadWrappers {
             wrappedStream = new ServletOutputStream() {
                 @Override
                 public void write(int b) throws IOException {
-                    if (!shouldSkipBody(getContentType(), getHeader("Content-Encoding"))) {
+                    if (!isResponseSkipped()) {
                         capture.append(b);
                     }
                     delegate.write(b);
@@ -239,7 +365,7 @@ public final class ArgusPayloadWrappers {
 
                 @Override
                 public void write(byte[] b, int off, int len) throws IOException {
-                    if (!shouldSkipBody(getContentType(), getHeader("Content-Encoding"))) {
+                    if (!isResponseSkipped()) {
                         capture.append(b, off, len);
                     }
                     delegate.write(b, off, len);
@@ -283,8 +409,8 @@ public final class ArgusPayloadWrappers {
             return StandardCharsets.UTF_8;
         }
 
-        private void encodeChunk(char[] cbuf, int off, int len, boolean flushEnd) {
-            if (shouldSkipBody(getContentType(), getHeader("Content-Encoding"))) {
+        private synchronized void encodeChunk(char[] cbuf, int off, int len, boolean flushEnd) {
+            if (isResponseSkipped()) {
                 return;
             }
             Charset desired = resolveCaptureCharset();
@@ -366,16 +492,22 @@ public final class ArgusPayloadWrappers {
         @Override
         public void resetBuffer() {
             capture.reset();
-            activeEncoder = null;
-            pendingHighSurrogate = 0;
+            synchronized (this) {
+                activeEncoder = null;
+                pendingHighSurrogate = 0;
+            }
+            skipCheckDirty = true;
             super.resetBuffer();
         }
 
         @Override
         public void reset() {
             capture.reset();
-            activeEncoder = null;
-            pendingHighSurrogate = 0;
+            synchronized (this) {
+                activeEncoder = null;
+                pendingHighSurrogate = 0;
+            }
+            skipCheckDirty = true;
             super.reset();
         }
 
@@ -388,6 +520,11 @@ public final class ArgusPayloadWrappers {
         }
 
         public byte[] capturedBytes() {
+            synchronized (this) {
+                if (pendingHighSurrogate != 0) {
+                    encodeChunk(new char[0], 0, 0, true);
+                }
+            }
             return capture.toByteArray();
         }
 
@@ -398,6 +535,11 @@ public final class ArgusPayloadWrappers {
         @Override
         public int reservedBytes() {
             return capture.reservedBytes();
+        }
+
+        @Override
+        public int consumeReservedBytes() {
+            return capture.consumeReservation();
         }
     }
 }
