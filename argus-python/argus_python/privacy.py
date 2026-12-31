@@ -48,6 +48,8 @@ SAFE_HEADER_ALLOWLIST: frozenset[str] = frozenset(
         "content-length",
         "content-type",
         "host",
+        "traceparent",
+        "tracestate",
         "user-agent",
         "x-correlation-id",
         "x-forwarded-proto",
