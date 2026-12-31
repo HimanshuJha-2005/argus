@@ -337,3 +337,45 @@ def test_cli_run_java_does_not_leak_collector_token_in_argv(tmp_path: Path, monk
     assert main(["run", "--jar", str(fake_app_jar), "--agent", str(fake_agent_jar)]) == 0
     assert len(launched) == 1
     assert all("super-secret-token-xyz" not in arg and "-Dargus.collector.token" not in arg for arg in launched[0])
+
+
+def test_cli_run_enforces_contract_gate_after_keyboard_interrupt(tmp_path: Path, monkeypatch):
+    import json
+    from argus_python.cli import main
+
+    contract_file = tmp_path / "spec.json"
+    contract_file.write_text(json.dumps({"openapi": "3.1.0", "paths": {}}), encoding="utf-8")
+
+    target = FastAPI()
+    mod = ModuleType("_argus_dummy_sigint_mod")
+    mod.app = target  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "_argus_dummy_sigint_mod", mod)
+    monkeypatch.setattr("argus_python.cli._is_collector_up", lambda url: True)
+    monkeypatch.setattr("uvicorn.run", lambda *a, **kw: (_ for _ in ()).throw(KeyboardInterrupt()))
+
+    gate_calls: list[Path | None] = []
+
+    def fake_run_gate(**kw):
+        gate_calls.append(kw.get("contract"))
+        return 1
+
+    monkeypatch.setattr("argus_python.gate.run_gate", fake_run_gate)
+    code = main(["run", "--asgi", "_argus_dummy_sigint_mod:app", "--contract", str(contract_file)])
+    assert code == 1
+    assert gate_calls == [contract_file]
+
+
+def test_cli_gate_exits_two_on_invalid_policy(tmp_path: Path, monkeypatch, capsys):
+    import json
+    from argus_python.cli import main
+
+    policy_file = tmp_path / "bad_policy.json"
+    policy_file.write_text(json.dumps({"ignore_alerts": [{}]}), encoding="utf-8")
+
+    monkeypatch.setattr(
+        "argus_python.gate.http_json",
+        lambda url, **kw: {"kpis": {}, "endpoints": []} if "/topology" in url else {"alerts": []},
+    )
+    code = main(["gate", "--policy", str(policy_file)])
+    assert code == 2
+    assert "Invalid" in capsys.readouterr().err

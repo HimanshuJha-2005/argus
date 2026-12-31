@@ -163,6 +163,9 @@ def _cmd_gate(args: argparse.Namespace) -> int:
         )
     except (urllib.error.HTTPError, urllib.error.URLError, OSError) as exc:
         return _report_collector_error(args.collector_url, exc)
+    except (ValueError, json.JSONDecodeError) as exc:
+        print(_style("1;31", f"[ARGUS] Invalid policy or contract: {exc}"), file=sys.stderr)
+        return 2
 
 
 def _cmd_status(args: argparse.Namespace) -> int:
@@ -225,6 +228,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     signal.signal(signal.SIGTERM, lambda *_a: sys.exit(0))
 
     exit_code = 0
+    interrupted = False
     service_name = args.service
     try:
         if args.jar is not None:
@@ -243,8 +247,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 str(args.jar),
                 *extra,
             ]
-            proc = subprocess.run(cmd)
-            exit_code = int(proc.returncode or 0)
+            try:
+                proc = subprocess.run(cmd)
+                exit_code = int(proc.returncode or 0)
+            except KeyboardInterrupt:
+                interrupted = True
         elif args.asgi is not None:
             import uvicorn
 
@@ -260,7 +267,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
                     collector_token=collector_token,
                 ),
             )
-            uvicorn.run(wrapped, host=args.host, port=args.port)
+            try:
+                uvicorn.run(wrapped, host=args.host, port=args.port)
+            except KeyboardInterrupt:
+                interrupted = True
         else:
             print("Specify either --jar <app.jar> or --asgi <module:app>", file=sys.stderr)
             return 2
@@ -279,9 +289,12 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 )
             except (urllib.error.HTTPError, urllib.error.URLError, OSError) as exc:
                 return _report_collector_error(collector_url, exc)
+            except (ValueError, json.JSONDecodeError) as exc:
+                print(_style("1;31", f"[ARGUS] Invalid policy or contract: {exc}"), file=sys.stderr)
+                return 2
             if gate_code != 0:
                 return gate_code
-        return exit_code
+        return 0 if interrupted else exit_code
     except KeyboardInterrupt:
         return 0
     finally:
