@@ -16,6 +16,7 @@ from argus_python.scanners.models import (
 )
 
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+_LOWER_HEX_128_RE = re.compile(r"^[0-9a-f]{32}$")
 _HEX_ONLY_RE = re.compile(r"^[0-9a-fA-F]{32,}$")
 _TOKEN_RE = re.compile(r"[A-Za-z0-9+/=_-]{20,}")
 
@@ -71,7 +72,10 @@ def iter_entropy_matches(
         if token in seen or _is_false_positive(token):
             continue
         if _HEX_ONLY_RE.match(token):
-            if shannon_entropy(token) >= 3.2:
+            # 32-char lowercase hex values are routinely OTel trace IDs, unhyphenated UUIDs, or MD5 digests
+            if _LOWER_HEX_128_RE.match(token):
+                continue
+            if shannon_entropy(token) >= 3.6:
                 seen.add(token)
                 yield (
                     start,

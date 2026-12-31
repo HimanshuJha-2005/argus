@@ -114,7 +114,7 @@ def test_pii_and_entropy_reduce_false_positives_on_timestamps_paths_and_identifi
 
 
 def test_pii_catches_real_formats_and_masks_pan_safely():
-    payload = "call +1-415-555-2671 or ssn 123-45-6789 pan ABCDE1234F aadhaar 2345 6789 0123"
+    payload = "call +1-415-555-2671 or ssn 123-45-6789 pan ABCDE1234F aadhaar 2345 6789 0124"
     findings = scan_pii(payload)
     descs = {f.description for f in findings}
     assert "Phone Number" in descs
@@ -167,3 +167,24 @@ def test_dedup_repeat_finding_does_not_mark_inspection_truncated():
     assert len(escaped.findings) == 1
     assert escaped.findings[0].category == FindingCategory.SECRET_LEAK
     assert escaped.inspection_truncated is False
+
+
+def test_scanners_tighten_publishable_keys_aadhaar_verhoeff_and_hex_ids():
+    pub_live = "pk" + "_live_51AbCdEfGhIjKlMnOpQrStUvWx"
+    pub_test = "pk" + "_test_51AbCdEfGhIjKlMnOpQrStUvWx"
+    rest_live = "rk" + "_live_51AbCdEfGhIjKlMnOpQrStUvWx"
+    assert scan_secrets(f"pub={pub_live} test={pub_test}") == []
+    rk_hits = scan_secrets(f"rk={rest_live}")
+    assert len(rk_hits) == 1
+
+    # Invalid Verhoeff checksums (random 12-digit IDs / dates) must not trigger Aadhaar PII leaks
+    assert not any(f.description == "Indian Aadhaar Number" for f in scan_pii("order=202601011234 bad=2345 6789 0123"))
+    assert any(f.description == "Indian Aadhaar Number" for f in scan_pii("aadhaar=2345 6789 0124"))
+
+    # Standard 32-char lowercase hex OTel trace_id / MD5 must not trigger High-Entropy Hex Secret,
+    # while a 64-char high-entropy HMAC hex key is still detected.
+    assert scan_high_entropy('{"trace_id":"4bf92f3577b34da6a3ce929d0e0e4736"}') == []
+    hmac_hex = "9f8e7d6c5b4a39281706f5e4d3c2b1a09876543210fedcba9876543210fedcba"
+    hex_hits = scan_high_entropy(f'{{"hmac_key":"{hmac_hex}"}}')
+    assert len(hex_hits) == 1
+    assert hex_hits[0].description == "High-Entropy Hex Secret"
