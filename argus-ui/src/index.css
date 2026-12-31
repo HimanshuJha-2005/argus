@@ -19,7 +19,7 @@
   --color-error-ink: var(--color-error);
   --color-ok-wash: color-mix(in oklch, var(--color-success) 10%, transparent);
   --color-ok-ink: var(--color-success);
-  --color-header-bg: color-mix(in oklch, var(--color-paper) 94%, transparent);
+  --color-header-bg: var(--color-paper);
   --color-hero-scrim: color-mix(in oklch, var(--color-paper) 92%, transparent);
   --color-hero-card: var(--color-paper);
 }
@@ -217,7 +217,7 @@
   flex: 1;
   min-width: 0;
   font-family: var(--font-outlier);
-  font-size: var(--text-xs);
+  font-size: 0.72rem;
   color: var(--color-ink);
   overflow-x: auto;
   white-space: nowrap;
@@ -641,6 +641,8 @@
     padding: var(--space-xs);
     border-radius: var(--space-2xs);
     background: var(--color-paper-2);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
   .hero-telemetry { padding: var(--space-sm) var(--space-md); }
   .hero-telemetry-row {
