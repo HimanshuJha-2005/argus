@@ -575,3 +575,65 @@ async def test_exclude_paths_bypasses_sensor_capture():
 
     events = buf.drain_to(10)
     assert [e.route_template for e in events] == ["/api/orders"]
+
+
+@pytest.mark.asyncio
+async def test_captures_query_string_and_websocket_sessions():
+    buf = TelemetryBuffer(capacity=16)
+
+    async def app(scope, receive, send):
+        if scope["type"] == "http":
+            await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"application/json")]})
+            await send({"type": "http.response.body", "body": b'{"ok":true}', "more_body": False})
+        elif scope["type"] == "websocket":
+            msg = await receive()
+            assert msg["type"] == "websocket.connect"
+            await send({"type": "websocket.accept"})
+            frame = await receive()
+            await send({"type": "websocket.send", "text": '{"secret":"sk_live_' + '000000000000000000000005"}'})
+            await send({"type": "websocket.close", "code": 1000})
+
+    wrapped = ArgusASGIMiddleware(app, buffer=buf, enable_exporter=False)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=wrapped), base_url="http://test") as client:
+        dummy_key = "sk_live_" + "000000000000000000000006"
+        res = await client.get(f"/search?api_key={dummy_key}")
+        assert res.status_code == 200
+
+    ws_in = iter(
+        [
+            {"type": "websocket.connect"},
+            {"type": "websocket.receive", "text": '{"msg":"hello"}'},
+            {"type": "websocket.disconnect", "code": 1000},
+        ]
+    )
+
+    async def ws_recv():
+        return next(ws_in)
+
+    ws_sent = []
+
+    async def ws_send(m):
+        ws_sent.append(m)
+
+    await wrapped(
+        {
+            "type": "websocket",
+            "path": "/ws/chat",
+            "query_string": b"token=abc",
+            "headers": [],
+        },
+        ws_recv,
+        ws_send,
+    )
+
+    events = buf.drain_to(10)
+    assert len(events) == 2
+    assert events[0].path == "/search"
+    assert ("sk_live_" + "000000000000000000000006") not in str(events[0].to_wire_dict())
+    assert "x-argus-query-alerts" in events[0].request_headers
+    assert events[1].http_method == "WS"
+    assert events[1].route_template == "/ws/chat"
+    assert events[1].path == "/ws/chat"
+    assert b"hello" in events[1].request_payload
+    assert b"sk_live_" in events[1].response_payload
+    assert wrapped._in_flight_capture_bytes == 0
