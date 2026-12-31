@@ -4,11 +4,12 @@ import { AsciiField } from './landing/AsciiField'
 import { CopyButton } from './landing/CopyButton'
 
 const GITHUB_URL = 'https://github.com/HimanshuJha-2005/argus'
+const PYPI_URL = 'https://pypi.org/project/runargus/'
 
 const MAP_STEPS = [
   {
     title: '1. Runtime Sensors',
-    detail: 'Capture Route Templates and 64 KB response bodies in-process.',
+    detail: 'Capture Route Templates, query leaks, and adaptive 256 KB / 2 MB payloads in-process.',
   },
   {
     title: '2. Bounded Queue',
@@ -41,7 +42,7 @@ const MOMENTS = [
     label: 'Secret masking',
     file: 'PayloadInspector (in-memory scan)',
     status: '0 raw bytes stored',
-    code: `CRITICAL  SECRET_LEAK  GET /api/v1/internal/dump  sk_liv****8124\nHIGH      SECRET_LEAK  POST /api/users/login      eyJhbG****oSqo\nMEDIUM    PII_LEAK     GET /api/owners            op***@company.dev\n\nBody cap: 64 KB (truncated bodies excluded from OpenAPI schema merge)`,
+    code: `CRITICAL  SECRET_LEAK  GET /api/v1/internal/dump  sk_liv****8124\nHIGH      SECRET_LEAK  POST /api/users/login      eyJhbG****oSqo\nMEDIUM    PII_LEAK     GET /api/owners            op***@company.dev\n\nBody cap: 256 KB L1 / 2 MB L2 (truncated bodies excluded from OpenAPI schema merge)`,
   },
   {
     label: 'Burst saturation',
@@ -51,21 +52,27 @@ const MOMENTS = [
   },
 ]
 
+const NODE_TO_STEP: Record<MapNodeId, number> = {
+  java: 0,
+  python: 0,
+  buffer: 1,
+  collector: 2,
+  gate: 3,
+}
+
 type MapNodeId = 'java' | 'python' | 'buffer' | 'collector' | 'gate'
 
 export function LandingPage({ guide = false }: { guide?: boolean }) {
   const [heroRuntime, setHeroRuntime] = useState<'java' | 'python'>('java')
-  const [hoveredNode, setHoveredNode] = useState<MapNodeId | null>(null)
-  const [selectedNode, setSelectedNode] = useState<MapNodeId | null>(null)
-  const [hoveredCard, setHoveredCard] = useState<number | null>(null)
-  const [selectedCard, setSelectedCard] = useState<number | null>(null)
+  const [hoveredStep, setHoveredStep] = useState<number | null>(null)
+  const [selectedStep, setSelectedStep] = useState<number | null>(null)
   const [momentIdx, setMomentIdx] = useState(0)
   const [qsRuntime, setQsRuntime] = useState<'java' | 'python'>('java')
   const [qsShell, setQsShell] = useState<'unix' | 'ps'>('unix')
   const [elbowsDrawn, setElbowsDrawn] = useState(false)
 
-  const activeNode = hoveredNode ?? selectedNode
-  const activeCard = hoveredCard ?? selectedCard
+  const activeStep = hoveredStep ?? selectedStep
+  const toggleStep = (step: number) => setSelectedStep((cur) => (cur === step ? null : step))
   const mappingRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -97,7 +104,7 @@ export function LandingPage({ guide = false }: { guide?: boolean }) {
       ? 'argus run --jar target/your-app.jar --service my-service'
       : 'argus run --asgi app.main:app --service my-service --port 8000'
   const serviceName = 'my-service'
-  const qsCommands = `python -m venv .venv\n${activateCmd}\npip install runargus\n\n${runLine}\n\nargus status --service ${serviceName}${sep}argus gate --service ${serviceName} --min-severity HIGH`
+  const qsCommands = `python -m venv .venv\n${activateCmd}\npip install runargus\n\n${runLine}\n\nargus status --service ${serviceName}${sep}argus gate --service ${serviceName} --contract openapi.json --min-severity HIGH`
 
   const activeMoment = MOMENTS[momentIdx]
 
@@ -237,15 +244,15 @@ export function LandingPage({ guide = false }: { guide?: boolean }) {
                     </circle>
 
                     <g
-                      className={`map-node ${activeNode === 'java' ? 'active' : ''}`}
-                      onMouseEnter={() => setHoveredNode('java')}
-                      onMouseLeave={() => setHoveredNode(null)}
-                      onClick={() => setSelectedNode((cur) => (cur === 'java' ? null : 'java'))}
+                      className={`map-node ${activeStep === NODE_TO_STEP.java ? 'active' : ''}`}
+                      onMouseEnter={() => setHoveredStep(NODE_TO_STEP.java)}
+                      onMouseLeave={() => setHoveredStep(null)}
+                      onClick={() => toggleStep(NODE_TO_STEP.java)}
                       tabIndex={0}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault()
-                          setSelectedNode((cur) => (cur === 'java' ? null : 'java'))
+                          toggleStep(NODE_TO_STEP.java)
                         }
                       }}
                     >
@@ -259,15 +266,15 @@ export function LandingPage({ guide = false }: { guide?: boolean }) {
                     </g>
 
                     <g
-                      className={`map-node ${activeNode === 'python' ? 'active' : ''}`}
-                      onMouseEnter={() => setHoveredNode('python')}
-                      onMouseLeave={() => setHoveredNode(null)}
-                      onClick={() => setSelectedNode((cur) => (cur === 'python' ? null : 'python'))}
+                      className={`map-node ${activeStep === NODE_TO_STEP.python ? 'active' : ''}`}
+                      onMouseEnter={() => setHoveredStep(NODE_TO_STEP.python)}
+                      onMouseLeave={() => setHoveredStep(null)}
+                      onClick={() => toggleStep(NODE_TO_STEP.python)}
                       tabIndex={0}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault()
-                          setSelectedNode((cur) => (cur === 'python' ? null : 'python'))
+                          toggleStep(NODE_TO_STEP.python)
                         }
                       }}
                     >
@@ -281,15 +288,15 @@ export function LandingPage({ guide = false }: { guide?: boolean }) {
                     </g>
 
                     <g
-                      className={`map-node ${activeNode === 'buffer' ? 'active' : ''}`}
-                      onMouseEnter={() => setHoveredNode('buffer')}
-                      onMouseLeave={() => setHoveredNode(null)}
-                      onClick={() => setSelectedNode((cur) => (cur === 'buffer' ? null : 'buffer'))}
+                      className={`map-node ${activeStep === NODE_TO_STEP.buffer ? 'active' : ''}`}
+                      onMouseEnter={() => setHoveredStep(NODE_TO_STEP.buffer)}
+                      onMouseLeave={() => setHoveredStep(null)}
+                      onClick={() => toggleStep(NODE_TO_STEP.buffer)}
                       tabIndex={0}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault()
-                          setSelectedNode((cur) => (cur === 'buffer' ? null : 'buffer'))
+                          toggleStep(NODE_TO_STEP.buffer)
                         }
                       }}
                     >
@@ -303,15 +310,15 @@ export function LandingPage({ guide = false }: { guide?: boolean }) {
                     </g>
 
                     <g
-                      className={`map-node ${activeNode === 'collector' ? 'active' : ''}`}
-                      onMouseEnter={() => setHoveredNode('collector')}
-                      onMouseLeave={() => setHoveredNode(null)}
-                      onClick={() => setSelectedNode((cur) => (cur === 'collector' ? null : 'collector'))}
+                      className={`map-node ${activeStep === NODE_TO_STEP.collector ? 'active' : ''}`}
+                      onMouseEnter={() => setHoveredStep(NODE_TO_STEP.collector)}
+                      onMouseLeave={() => setHoveredStep(null)}
+                      onClick={() => toggleStep(NODE_TO_STEP.collector)}
                       tabIndex={0}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault()
-                          setSelectedNode((cur) => (cur === 'collector' ? null : 'collector'))
+                          toggleStep(NODE_TO_STEP.collector)
                         }
                       }}
                     >
@@ -325,15 +332,15 @@ export function LandingPage({ guide = false }: { guide?: boolean }) {
                     </g>
 
                     <g
-                      className={`map-node ${activeNode === 'gate' ? 'active' : ''}`}
-                      onMouseEnter={() => setHoveredNode('gate')}
-                      onMouseLeave={() => setHoveredNode(null)}
-                      onClick={() => setSelectedNode((cur) => (cur === 'gate' ? null : 'gate'))}
+                      className={`map-node ${activeStep === NODE_TO_STEP.gate ? 'active' : ''}`}
+                      onMouseEnter={() => setHoveredStep(NODE_TO_STEP.gate)}
+                      onMouseLeave={() => setHoveredStep(null)}
+                      onClick={() => toggleStep(NODE_TO_STEP.gate)}
                       tabIndex={0}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault()
-                          setSelectedNode((cur) => (cur === 'gate' ? null : 'gate'))
+                          toggleStep(NODE_TO_STEP.gate)
                         }
                       }}
                     >
@@ -352,10 +359,10 @@ export function LandingPage({ guide = false }: { guide?: boolean }) {
                   {MAP_STEPS.map((step, i) => (
                     <div
                       key={step.title}
-                      className={activeCard === i ? 'active' : ''}
-                      onMouseEnter={() => setHoveredCard(i)}
-                      onMouseLeave={() => setHoveredCard(null)}
-                      onClick={() => setSelectedCard((cur) => (cur === i ? null : i))}
+                      className={activeStep === i ? 'active' : ''}
+                      onMouseEnter={() => setHoveredStep(i)}
+                      onMouseLeave={() => setHoveredStep(null)}
+                      onClick={() => toggleStep(i)}
                     >
                       <strong>{step.title}</strong>
                       <span>{step.detail}</span>
@@ -433,9 +440,11 @@ export function LandingPage({ guide = false }: { guide?: boolean }) {
                 {MOMENTS.map((item, idx) => (
                   <button
                     key={item.label}
+                    id={`moment-tab-${idx}`}
                     type="button"
                     role="tab"
                     aria-selected={momentIdx === idx}
+                    aria-controls={`moment-panel-${idx}`}
                     onClick={() => setMomentIdx(idx)}
                   >
                     {item.label}
@@ -443,7 +452,12 @@ export function LandingPage({ guide = false }: { guide?: boolean }) {
                 ))}
               </div>
 
-              <div className="cut panel">
+              <div
+                id={`moment-panel-${momentIdx}`}
+                className="cut panel"
+                role="tabpanel"
+                aria-labelledby={`moment-tab-${momentIdx}`}
+              >
                 <div className="panel-head">
                   <span>{activeMoment.file}</span>
                   <strong>{activeMoment.status}</strong>
@@ -475,9 +489,9 @@ export function LandingPage({ guide = false }: { guide?: boolean }) {
                 <tbody>
                   <tr className="wash">
                     <td data-label="Workload">Spring Boot 3.4.5 (-javaagent)</td>
-                    <td data-label="Baseline" className="mono">19.433 ms p50</td>
-                    <td data-label="With Argus" className="mono">19.632 ms p50</td>
-                    <td data-label="Measured delta" className="accent-val">+0.199 ms p50 (+0.994 ms p99)</td>
+                    <td data-label="Baseline" className="mono">14.879 ms p50</td>
+                    <td data-label="With Argus" className="mono">14.366 ms p50</td>
+                    <td data-label="Measured delta" className="accent-val">-0.513 ms p50 (-1.004 ms p99; loopback jitter)</td>
                     <td data-label="Drops" className="mono">0</td>
                   </tr>
                   <tr>
@@ -558,7 +572,7 @@ export function LandingPage({ guide = false }: { guide?: boolean }) {
               <div className="cut panel close-screen">
                 <div className="panel-head">
                   <span>Terminal</span>
-                  <strong>134 tests passing</strong>
+                  <strong>175 tests passing</strong>
                 </div>
                 <pre className="close-pre">{qsCommands}</pre>
               </div>
@@ -572,6 +586,9 @@ export function LandingPage({ guide = false }: { guide?: boolean }) {
           <span>Argus, Apache 2.0. Himanshu Jha, Vansh Mhatre, Koustav Naskar.</span>
           <div className="colophon-links">
             <a href="/quickstart">Quickstart</a>
+            <a href={PYPI_URL} target="_blank" rel="noreferrer">
+              PyPI
+            </a>
             <a href={GITHUB_URL} target="_blank" rel="noreferrer">
               GitHub
             </a>

@@ -98,13 +98,14 @@ try {
   const navLabels = await page.$$eval('.nav-links a', (els) => els.map((e) => e.innerText.trim()))
   assert.deepEqual(navLabels, ['Quickstart', 'Flow', 'Mapping', 'Benchmarks'])
 
-  // 5. Interactive SVG system map (1-to-1 hover/click; starts all white)
+  // 5. Interactive SVG system map (synchronized hover/click; starts all white)
   assert.equal((await page.$$('#system-map .map-node.active')).length, 0)
   assert.equal((await page.$$('#system-map .map-legend div.active')).length, 0)
   await page.click('#system-map .map-node:nth-of-type(2)')
-  assert.equal((await page.$$('#system-map .map-node.active')).length, 1)
-  assert.equal((await page.$$('#system-map .map-legend div.active')).length, 0)
+  assert.equal((await page.$$('#system-map .map-node.active')).length, 2)
+  assert.equal((await page.$$('#system-map .map-legend div.active')).length, 1)
   await page.click('#system-map .map-legend div:nth-child(2)')
+  assert.equal((await page.$$('#system-map .map-node.active')).length, 1)
   assert.equal((await page.$$('#system-map .map-legend div.active')).length, 1)
   assert.match(
     await page.$eval('#system-map .map-legend div.active', (el) => el.innerText),
@@ -125,15 +126,15 @@ try {
 
   // 8. Benchmarks table values & inline Quickstart PowerShell ";" toggle
   const benchText = await page.$eval('#benchmarks .api-table', (el) => el.innerText)
-  assert.match(benchText, /\+0\.199 ms p50/)
+  assert.match(benchText, /-0\.513 ms p50/)
   assert.match(benchText, /45\.569 µs/)
   assert.match(benchText, /80,477 reqs/)
-  assert.match(await page.$eval('#quickstart .close-screen', (el) => el.innerText), /134 tests passing/)
+  assert.match(await page.$eval('#quickstart .close-screen', (el) => el.innerText), /175 tests passing/)
 
   await page.click('#quickstart [aria-label="Shell"] button:nth-child(2)')
   const psSnippet = await page.$eval('#quickstart .close-pre', (el) => el.innerText)
   assert.match(psSnippet, /Activate\.ps1/)
-  assert.match(psSnippet, /argus status --service my-service; argus gate/)
+  assert.match(psSnippet, /argus status --service my-service; argus gate --service my-service --contract openapi\.json/)
 
   // 9. Zero horizontal overflow & no clipped hero cards across mobile, tablet, and desktop widths
   for (const vp of VIEWPORTS) {

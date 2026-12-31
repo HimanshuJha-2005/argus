@@ -39,7 +39,7 @@ export function Quickstart() {
     : 'argus run --asgi app.main:app --service sample-py --port 8000'
   const service = java ? 'sample-java' : 'sample-py'
   const gateSep = ps ? '; ' : ' && '
-  const gateCmd = `argus status --service ${service}${gateSep}argus gate --service ${service} --min-severity HIGH`
+  const gateCmd = `argus status --service ${service}${gateSep}argus gate --service ${service} --contract openapi.json --min-severity HIGH`
 
   return (
     <main id="main" className="container quickstart-main" tabIndex={-1}>
