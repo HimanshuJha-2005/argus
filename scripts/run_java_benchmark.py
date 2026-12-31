@@ -30,7 +30,7 @@ def _wait_ready(url: str, timeout_s: float = 20.0) -> None:
     deadline = time.perf_counter() + timeout_s
     while time.perf_counter() < deadline:
         try:
-            r = httpx.get(url, timeout=1.0)
+            r = httpx.get(url, timeout=1.0, trust_env=False)
             if r.status_code < 500:
                 return
         except Exception:
@@ -41,7 +41,7 @@ def _wait_ready(url: str, timeout_s: float = 20.0) -> None:
 
 def _run_workload(base_url: str) -> dict[str, float]:
     latencies_ms: list[float] = []
-    with httpx.Client(base_url=base_url, timeout=5.0) as client:
+    with httpx.Client(base_url=base_url, timeout=5.0, trust_env=False) as client:
         for i in range(WARMUP_REQUESTS):
             if i % 2 == 0:
                 client.get(f"/api/v1/orders/ord_{i}")
@@ -88,7 +88,7 @@ def _bench_mode(with_agent: bool, collector_port: int | None = None) -> tuple[di
         topo = None
         if with_agent and collector_port is not None:
             time.sleep(1.5)
-            topo = httpx.get(f"http://127.0.0.1:{collector_port}/v1/topology", timeout=2.0).json()
+            topo = httpx.get(f"http://127.0.0.1:{collector_port}/v1/topology", timeout=2.0, trust_env=False).json()
         return stats, topo
     finally:
         proc.terminate()

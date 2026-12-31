@@ -87,15 +87,15 @@ Static generators document what controllers *meant* to return. Argus verifies wh
 Request Thread ──▶ ByteBuddy / ASGI Hook ──▶ Bounded Buffer (16,384 slots) ──▶ Background Flusher ──▶ 127.0.0.1:4319
                         │                                                                                    │
                 Never blocks caller.                                                         PayloadInspector + Schema Diff
-                Full = atomic drop counter.                                                  64 KB cap · Masked samples only
+                Full = atomic drop counter.                                                  L1 256 KB / L2 2 MB · Masked only
 ```
 
 | Guarantee | Implementation | Measured Verification |
 | :--- | :--- | :--- |
-| **Zero-Blocking Request Path** | Lock-free / bounded `16,384`-slot buffers drop on saturation | `+0.199ms` p50, `+0.994ms` p99 on `argus-sample` fat-JAR ([Java benchmarks](./docs/JAVA_BENCHMARKS.md)) |
+| **Zero-Blocking Request Path** | Lock-free / bounded `16,384`-slot buffers drop on saturation | `p50` `14.879ms` $\rightarrow$ `14.366ms`, `p99` `31.030ms` $\rightarrow$ `30.026ms` on `argus-sample` fat-JAR ([Java benchmarks](./docs/JAVA_BENCHMARKS.md)) |
 | **Crash-Free Classloading** | Shaded `net.bytebuddy` & `com.fasterxml.jackson` under `io.argus.agent.shadow.*` | Verified across Spring Boot 3.4 & Spring Boot 4 / Jackson 3 |
 | **Resilient Telemetry Export** | Circuit-breaker + bounded queue; Collector outage never degrades app | `0` HTTP errors under `600`-req saturation ([Python benchmarks](./argus-python/docs/PYTHON_BENCHMARKS.md)) |
-| **Strict Loopback Privacy** | Loopback-only ingestion, `64 KB` cap, irreversible masking (`sk_liv...8124`) | Raw payloads discarded; truncated payloads excluded from schema merge |
+| **Strict Loopback Privacy** | Loopback-only ingestion, `256 KB` L1 / `2 MB` L2 cap, irreversible masking (`sk_liv...8124`) | Raw payloads discarded; truncated payloads excluded from schema merge |
 
 ---
 
@@ -199,8 +199,8 @@ cd argus-ui && npm ci && npm run build && npm test
 
 Every number below is measured locally via reproducible scripts—never estimated:
 
-- **Java Spring Boot 3.4.5 (`argus-sample`, 200 warm-up + 2,000 requests):** `+0.199ms` p50 delta (`19.433ms` $\rightarrow$ `19.632ms`), `+0.994ms` p99 delta (`38.563ms` $\rightarrow$ `39.557ms`), `0` dropped events. ([docs/JAVA_BENCHMARKS.md](./docs/JAVA_BENCHMARKS.md))
-- **Python FastAPI + Uvicorn (multi-process loopback):** `100.0%` delivery (`2,711 / 2,711`, `0` dropped) and `0` HTTP errors under intentional saturation (`600` concurrent requests on a `128`-slot buffer). ([argus-python/docs/PYTHON_BENCHMARKS.md](./argus-python/docs/PYTHON_BENCHMARKS.md))
+- **Java Spring Boot 3.4.5 (`argus-sample`, 200 warm-up + 2,000 requests):** No measurable overhead regression (`14.879ms` $\rightarrow$ `14.366ms` p50, `31.030ms` $\rightarrow$ `30.026ms` p99, within single-host loopback jitter), `0` dropped events. ([docs/JAVA_BENCHMARKS.md](./docs/JAVA_BENCHMARKS.md))
+- **Python FastAPI + Uvicorn (multi-process loopback):** `100.0%` delivery (`2,711 / 2,711`, `0` dropped) on sustained `100ms`-batch runs, and `0` HTTP errors under intentional saturation (`600` concurrent requests on a `128`-slot buffer; `473` excess events dropped non-blockingly). ([argus-python/docs/PYTHON_BENCHMARKS.md](./argus-python/docs/PYTHON_BENCHMARKS.md))
 
 ---
 
