@@ -141,5 +141,18 @@ class PayloadInspectorTest {
         ));
         assertThat(deepReport.hasLeaks()).isTrue();
         assertThat(deepReport.inspectionTruncated()).isFalse();
+
+        // Publishable pk_live_/pk_test_ keys are client-public and must not trigger leaks; rk_live_ still must
+        String pubKey = "pk" + "_live_51AbCdEfGhIjKlMnOpQrStUvWx";
+        String rkKey = "rk" + "_live_51AbCdEfGhIjKlMnOpQrStUvWx";
+        InspectionReport pubReport = inspector.inspect(new InspectableTransaction(
+                "GET", "/stripe-pub", Map.of(), ("{\"publishable\":\"" + pubKey + "\"}").getBytes(StandardCharsets.UTF_8), 200
+        ));
+        assertThat(pubReport.hasLeaks()).isFalse();
+
+        InspectionReport rkReport = inspector.inspect(new InspectableTransaction(
+                "GET", "/stripe-rk", Map.of(), ("{\"restricted\":\"" + rkKey + "\"}").getBytes(StandardCharsets.UTF_8), 200
+        ));
+        assertThat(rkReport.hasLeaks()).isTrue();
     }
 }

@@ -23,7 +23,7 @@ final class DefaultPayloadInspector implements PayloadInspector {
     private static final int MAX_FINDINGS = 100;
     private static final int MAX_JSON_STRINGS = 1024;
     private static final List<String> SENSITIVE_KEY_MARKERS = List.of(
-            "sk_live_", "sk_test_", "pk_live_", "pk_test_", "rk_live_", "rk_test_",
+            "sk_live_", "sk_test_", "rk_live_", "rk_test_",
             "AKIA", "ASIA",
             "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_",
             "AIza",
@@ -35,7 +35,7 @@ final class DefaultPayloadInspector implements PayloadInspector {
     // High-confidence secret and PII patterns
     private static final List<SecretRule> RULES = List.of(
             new SecretRule(
-                    Pattern.compile("(?<![A-Za-z0-9_])(?:sk|pk|rk)_(?:live|test)_[0-9a-zA-Z_]{20,}(?![A-Za-z0-9_])"),
+                    Pattern.compile("(?<![A-Za-z0-9_])(?:sk|rk)_(?:live|test)_[0-9a-zA-Z_]{20,}(?![A-Za-z0-9_])"),
                     FindingCategory.SECRET_LEAK,
                     "Live/Test Stripe API Secret Key",
                     Severity.CRITICAL

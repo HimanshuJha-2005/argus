@@ -30,8 +30,6 @@ DEFAULT_MAX_ACCUMULATED_PROPERTIES = 512
 _SENSITIVE_KEY_PATTERNS = (
     "sk_live_",
     "sk_test_",
-    "pk_live_",
-    "pk_test_",
     "rk_live_",
     "rk_test_",
     "AKIA",

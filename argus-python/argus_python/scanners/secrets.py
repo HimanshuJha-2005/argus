@@ -19,7 +19,7 @@ class SecretRule:
 
 SECRET_RULES: tuple[SecretRule, ...] = (
     SecretRule(
-        re.compile(r"(?<![A-Za-z0-9_])(?:sk|pk|rk)_(?:live|test)_[0-9a-zA-Z_]{20,}(?![A-Za-z0-9_])"),
+        re.compile(r"(?<![A-Za-z0-9_])(?:sk|rk)_(?:live|test)_[0-9a-zA-Z_]{20,}(?![A-Za-z0-9_])"),
         "Stripe API Key",
         Severity.CRITICAL,
         required_substrings=("_live_", "_test_"),
