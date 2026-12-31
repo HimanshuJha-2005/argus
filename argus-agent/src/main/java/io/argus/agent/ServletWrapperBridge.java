@@ -4,6 +4,8 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Proxy;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -18,6 +20,7 @@ public final class ServletWrapperBridge {
     private static final String RESP_WRAPPER_CLASS = WRAPPERS_CLASS + "$ArgusResponseWrapper";
     private static final String SERVLET_REQ_IFACE = "jakarta.servlet.http.HttpServletRequest";
     private static final String SERVLET_RESP_IFACE = "jakarta.servlet.http.HttpServletResponse";
+    private static final String ASYNC_LISTENER_IFACE = "jakarta.servlet.AsyncListener";
 
     private static final AtomicLong WRAPPER_FAILURES = new AtomicLong(0L);
     private static final ClassValue<WrapperConstructors> CACHE = new ClassValue<>() {
@@ -57,6 +60,73 @@ public final class ServletWrapperBridge {
         }
     }
 
+    public static boolean isHttpRequest(Object request) {
+        if (request == null) {
+            return false;
+        }
+        try {
+            return CACHE.get(request.getClass()).reqIface.isInstance(request);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static boolean isHttpResponse(Object response) {
+        if (response == null) {
+            return false;
+        }
+        try {
+            return CACHE.get(response.getClass()).respIface.isInstance(response);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static boolean registerAsyncCompletion(Object request, Runnable onCompletion) {
+        if (request == null || onCompletion == null) {
+            return false;
+        }
+        try {
+            Object asyncCtx = request.getClass().getMethod("getAsyncContext").invoke(request);
+            if (asyncCtx == null) {
+                return false;
+            }
+            ClassLoader cl = asyncCtx.getClass().getClassLoader();
+            if (cl == null) {
+                cl = request.getClass().getClassLoader();
+            }
+            Class<?> listenerIface = Class.forName(ASYNC_LISTENER_IFACE, false, cl);
+            AtomicBoolean fired = new AtomicBoolean(false);
+            Object[] holder = new Object[1];
+            Object listenerProxy = Proxy.newProxyInstance(
+                    cl,
+                    new Class<?>[]{listenerIface},
+                    (proxy, method, args) -> {
+                        String name = method.getName();
+                        if ("onComplete".equals(name) || "onTimeout".equals(name) || "onError".equals(name)) {
+                            if (fired.compareAndSet(false, true)) {
+                                onCompletion.run();
+                            }
+                        } else if ("onStartAsync".equals(name) && args != null && args.length > 0 && args[0] != null) {
+                            try {
+                                Object newCtx = args[0].getClass().getMethod("getAsyncContext").invoke(args[0]);
+                                if (newCtx != null) {
+                                    newCtx.getClass().getMethod("addListener", listenerIface).invoke(newCtx, holder[0]);
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                        return null;
+                    }
+            );
+            holder[0] = listenerProxy;
+            asyncCtx.getClass().getMethod("addListener", listenerIface).invoke(asyncCtx, listenerProxy);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static WrapperConstructors createConstructors(ClassLoader targetCl) {
         ClassLoader effectiveCl = targetCl != null ? targetCl : ServletWrapperBridge.class.getClassLoader();
         try {
@@ -72,13 +142,13 @@ public final class ServletWrapperBridge {
             Constructor<?> respCtor = respCls.getDeclaredConstructor(respIface);
             reqCtor.setAccessible(true);
             respCtor.setAccessible(true);
-            return new WrapperConstructors(reqCtor, respCtor);
+            return new WrapperConstructors(reqCtor, respCtor, reqIface, respIface);
         } catch (Exception e) {
             throw new IllegalStateException("Failed to initialize Servlet wrapper bridge", e);
         }
     }
 
-    private record WrapperConstructors(Constructor<?> reqCtor, Constructor<?> respCtor) {}
+    private record WrapperConstructors(Constructor<?> reqCtor, Constructor<?> respCtor, Class<?> reqIface, Class<?> respIface) {}
 
     private static final class ChildOnlyWrapperClassLoader extends ClassLoader {
         private final ClassLoader bytecodeSource;

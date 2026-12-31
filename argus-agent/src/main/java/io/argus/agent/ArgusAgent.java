@@ -8,7 +8,12 @@ import java.lang.instrument.Instrumentation;
 import java.util.List;
 import java.util.Map;
 
+import static net.bytebuddy.matcher.ElementMatchers.hasSuperType;
+import static net.bytebuddy.matcher.ElementMatchers.isAbstract;
+import static net.bytebuddy.matcher.ElementMatchers.isInterface;
+import static net.bytebuddy.matcher.ElementMatchers.nameStartsWith;
 import static net.bytebuddy.matcher.ElementMatchers.named;
+import static net.bytebuddy.matcher.ElementMatchers.not;
 import static net.bytebuddy.matcher.ElementMatchers.takesArgument;
 import static net.bytebuddy.matcher.ElementMatchers.takesArguments;
 
@@ -114,6 +119,13 @@ public final class ArgusAgent {
 
     public static AgentBuilder buildAgentBuilder() {
         return new AgentBuilder.Default()
+                .ignore(nameStartsWith("java.")
+                        .or(nameStartsWith("javax."))
+                        .or(nameStartsWith("jdk."))
+                        .or(nameStartsWith("sun."))
+                        .or(nameStartsWith("net.bytebuddy."))
+                        .or(nameStartsWith("org.mockito."))
+                        .or(nameStartsWith("io.argus.agent.")))
                 .with(AgentBuilder.RedefinitionStrategy.RETRANSFORMATION)
                 .with(AgentBuilder.Listener.StreamWriting.toSystemError().withErrorsOnly())
                 .type(named("org.springframework.web.servlet.DispatcherServlet"))
@@ -124,7 +136,32 @@ public final class ArgusAgent {
                                                 .and(takesArgument(0, named("jakarta.servlet.http.HttpServletRequest")))
                                                 .and(takesArgument(1, named("jakarta.servlet.http.HttpServletResponse")))
                                 )
-                               .intercept(Advice.to(DispatcherServletAdvice.class))
+                                .intercept(Advice.to(DispatcherServletAdvice.class))
+                )
+                .type(hasSuperType(named("jakarta.servlet.Filter"))
+                        .and(not(isInterface())))
+                .transform((builder, typeDescription, classLoader, module, protectionDomain) ->
+                        builder.method(
+                                        named("doFilter")
+                                                .and(takesArguments(3))
+                                                .and(takesArgument(0, named("jakarta.servlet.ServletRequest")))
+                                                .and(takesArgument(1, named("jakarta.servlet.ServletResponse")))
+                                                .and(takesArgument(2, named("jakarta.servlet.FilterChain")))
+                                                .and(not(isAbstract()))
+                                )
+                                .intercept(Advice.to(DispatcherServletAdvice.class))
+                )
+                .type(hasSuperType(named("jakarta.servlet.http.HttpServlet"))
+                        .and(not(isInterface())))
+                .transform((builder, typeDescription, classLoader, module, protectionDomain) ->
+                        builder.method(
+                                        named("service")
+                                                .and(takesArguments(2))
+                                                .and(takesArgument(0, named("jakarta.servlet.http.HttpServletRequest")))
+                                                .and(takesArgument(1, named("jakarta.servlet.http.HttpServletResponse")))
+                                                .and(not(isAbstract()))
+                                )
+                                .intercept(Advice.to(DispatcherServletAdvice.class))
                 );
     }
 }

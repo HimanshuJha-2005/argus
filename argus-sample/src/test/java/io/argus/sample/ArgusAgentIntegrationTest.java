@@ -183,6 +183,84 @@ class ArgusAgentIntegrationTest {
                 .contains("\"email\":{\"type\":\"string\"}");
     }
 
+    @Test
+    @DisplayName("Filter 403 rejections and StreamingResponseBody async endpoints must be captured cleanly without leaking capture bytes")
+    void shouldCaptureFilterRejectionsAndStreamingResponses() throws Exception {
+        drainCapturedTransactions();
+
+        ResponseEntity<String> blockedResp = restTemplate.getForEntity(
+                "http://localhost:" + port + "/api/v1/filter-blocked", String.class
+        );
+        assertThat(blockedResp.getStatusCode().value()).isEqualTo(403);
+
+        ResponseEntity<String> streamResp = restTemplate.getForEntity(
+                "http://localhost:" + port + "/api/v1/stream", String.class
+        );
+        assertThat(streamResp.getStatusCode().value()).isEqualTo(200);
+        assertThat(streamResp.getBody()).contains("streamed_chunk");
+
+        // Give async completion a brief moment if needed
+        Thread.sleep(50);
+        List<CapturedTransaction> transactions = drainCapturedTransactions();
+        CapturedTransaction filterTx = transactions.stream()
+                .filter(t -> t.path().equals("/api/v1/filter-blocked"))
+                .findFirst()
+                .orElse(null);
+        assertThat(filterTx).as("Filter-blocked 403 response must be captured").isNotNull();
+        assertThat(filterTx.statusCode()).isEqualTo(403);
+        assertThat(new String(filterTx.responsePayload(), StandardCharsets.UTF_8)).contains("filter_secret");
+
+        CapturedTransaction streamTx = transactions.stream()
+                .filter(t -> t.path().equals("/api/v1/stream"))
+                .findFirst()
+                .orElse(null);
+        assertThat(streamTx).as("StreamingResponseBody endpoint must be captured").isNotNull();
+        assertThat(new String(streamTx.responsePayload(), StandardCharsets.UTF_8)).contains("streamed_chunk");
+        assertThat(SensorBridge.activePayloadLimitBytes()).isEqualTo(io.argus.agent.ArgusPayloadWrappers.MAX_PAYLOAD_BYTES);
+    }
+
+    @org.springframework.boot.test.context.TestConfiguration
+    static class StressEndpointsConfig {
+        @org.springframework.context.annotation.Bean
+        jakarta.servlet.Filter testBlockingFilter() {
+            return new org.springframework.web.filter.OncePerRequestFilter() {
+                @Override
+                protected void doFilterInternal(
+                        jakarta.servlet.http.HttpServletRequest request,
+                        jakarta.servlet.http.HttpServletResponse response,
+                        jakarta.servlet.FilterChain filterChain
+                ) throws jakarta.servlet.ServletException, java.io.IOException {
+                    if ("/api/v1/filter-blocked".equals(request.getRequestURI())) {
+                        response.setStatus(403);
+                        response.setContentType("application/json");
+                        response.getWriter().write("{\"error\":\"forbidden\",\"key\":\"sk" + "_live_filter_secret_0001\"}");
+                        response.getWriter().flush();
+                        return;
+                    }
+                    filterChain.doFilter(request, response);
+                }
+            };
+        }
+
+        @org.springframework.web.bind.annotation.RestController
+        static class StreamController {
+            @org.springframework.web.bind.annotation.GetMapping("/api/v1/stream")
+            public ResponseEntity<org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody> stream() {
+                org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody body = out -> {
+                    try {
+                        Thread.sleep(20);
+                    } catch (InterruptedException ignored) {
+                    }
+                    out.write("{\"status\":\"streamed_chunk\",\"pad\":\"ok\"}".getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                };
+                return ResponseEntity.ok()
+                        .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                        .body(body);
+            }
+        }
+    }
+
     private static List<CapturedTransaction> drainCapturedTransactions() {
         List<CapturedTransaction> list = new ArrayList<>();
         if (SensorBridge.getRingBuffer() != null) {

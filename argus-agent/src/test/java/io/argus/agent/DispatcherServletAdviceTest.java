@@ -260,4 +260,122 @@ class DispatcherServletAdviceTest {
                 }
         );
     }
+
+    @Test
+    @DisplayName("Wave 1: idempotent byte reservation, ClassLoader GC safety, query/form capture, ;jsessionid and /** 404 normalization")
+    void shouldHardenReservationsClassLoadersQueryFormAndRouteNormalization() throws Exception {
+        TelemetryRingBuffer<CapturedTransaction> sizedBuffer =
+                TelemetryRingBuffer.create(64, 2L * 1024L * 1024L, ArgusAgent::estimateTransactionBytes);
+        SensorBridge.registerRingBuffer(sizedBuffer);
+        try {
+            // 1. Double onExit must never release another in-flight request's L2 reservation
+            SensorBridge.reserveCaptureBytes(1_100_000);
+            assertThat(SensorBridge.activePayloadLimitBytes()).isEqualTo(ArgusPayloadWrappers.L1_PAYLOAD_BYTES);
+
+            jakarta.servlet.ServletOutputStream noopOut = new jakarta.servlet.ServletOutputStream() {
+                @Override public boolean isReady() { return true; }
+                @Override public void setWriteListener(jakarta.servlet.WriteListener l) {}
+                @Override public void write(int b) {}
+            };
+            HttpServletResponse baseResp = (HttpServletResponse) Proxy.newProxyInstance(
+                    HttpServletResponse.class.getClassLoader(),
+                    new Class<?>[]{HttpServletResponse.class},
+                    (proxy, m, a) -> switch (m.getName()) {
+                        case "getStatus" -> 200;
+                        case "getContentType" -> "application/json";
+                        case "getOutputStream" -> noopOut;
+                        case "getHeaderNames" -> List.of();
+                        default -> null;
+                    }
+            );
+            ArgusPayloadWrappers.ArgusResponseWrapper respB = new ArgusPayloadWrappers.ArgusResponseWrapper(baseResp);
+            respB.getOutputStream().write(new byte[1_000_000]);
+            HttpServletRequest reqB = createFakeRequest("GET", "/b", Map.of());
+
+            DispatcherServletAdvice.onExit(System.nanoTime(), reqB, respB, null);
+            assertThat(SensorBridge.activePayloadLimitBytes()).isEqualTo(ArgusPayloadWrappers.L1_PAYLOAD_BYTES);
+            DispatcherServletAdvice.onExit(System.nanoTime(), reqB, respB, null);
+            assertThat(SensorBridge.activePayloadLimitBytes())
+                    .as("Double onExit on Request B must not cancel Request A's L1 pressure reservation")
+                    .isEqualTo(ArgusPayloadWrappers.L1_PAYLOAD_BYTES);
+            sizedBuffer.drainTo(x -> {}, 100);
+            SensorBridge.releaseCaptureBytes(1_100_000);
+            assertThat(SensorBridge.activePayloadLimitBytes()).isEqualTo(ArgusPayloadWrappers.MAX_PAYLOAD_BYTES);
+
+            // 2. Trailing unpaired high surrogate without explicit flush()
+            java.io.StringWriter sw = new java.io.StringWriter();
+            java.io.PrintWriter pw = new java.io.PrintWriter(sw);
+            HttpServletResponse writerBase = (HttpServletResponse) Proxy.newProxyInstance(
+                    HttpServletResponse.class.getClassLoader(),
+                    new Class<?>[]{HttpServletResponse.class},
+                    (proxy, m, a) -> switch (m.getName()) {
+                        case "getContentType" -> "text/plain; charset=UTF-8";
+                        case "getCharacterEncoding" -> "UTF-8";
+                        case "getWriter" -> pw;
+                        default -> null;
+                    }
+            );
+            ArgusPayloadWrappers.ArgusResponseWrapper writerWrap = new ArgusPayloadWrappers.ArgusResponseWrapper(writerBase);
+            writerWrap.getWriter().write(new char[]{'a', 'b', '\uD83D'}, 0, 3);
+            assertThat(writerWrap.capturedBytes().length).isGreaterThan(2);
+
+            // 3. application/x-www-form-urlencoded getParameter capture
+            HttpServletRequest formBase = (HttpServletRequest) Proxy.newProxyInstance(
+                    HttpServletRequest.class.getClassLoader(),
+                    new Class<?>[]{HttpServletRequest.class},
+                    (proxy, m, a) -> switch (m.getName()) {
+                        case "getMethod" -> "POST";
+                        case "getRequestURI" -> "/login";
+                        case "getContentType" -> "application/x-www-form-urlencoded";
+                        case "getParameter" -> "secret".equals(a[0]) ? "sk_form_123" : null;
+                        case "getParameterMap" -> Map.of("secret", new String[]{"sk_form_123"});
+                        default -> null;
+                    }
+            );
+            ArgusPayloadWrappers.ArgusRequestWrapper formWrap = new ArgusPayloadWrappers.ArgusRequestWrapper(formBase);
+            assertThat(formWrap.getParameter("secret")).isEqualTo("sk_form_123");
+            assertThat(new String(formWrap.capturedBytes(), StandardCharsets.UTF_8)).contains("secret=sk_form_123");
+
+            // 4. Query string + ;jsessionid strip + /** 404 normalization
+            sizedBuffer.drainTo(x -> {}, 100);
+            HttpServletRequest queryReq = (HttpServletRequest) Proxy.newProxyInstance(
+                    HttpServletRequest.class.getClassLoader(),
+                    new Class<?>[]{HttpServletRequest.class},
+                    (proxy, m, a) -> switch (m.getName()) {
+                        case "getMethod" -> "GET";
+                        case "getRequestURI" -> "/api/orders;jsessionid=SECRET_JSESS";
+                        case "getQueryString" -> "api_key=sk_live_query_123";
+                        case "getAttribute" -> DispatcherServletAdvice.BEST_MATCHING_PATTERN_ATTR.equals(a[0]) ? "/**" : null;
+                        case "getHeaderNames" -> Collections.emptyEnumeration();
+                        default -> null;
+                    }
+            );
+            DispatcherServletAdvice.onExit(System.nanoTime(), queryReq, createFakeResponse(404), null);
+            List<CapturedTransaction> drained = new ArrayList<>();
+            sizedBuffer.drainTo(drained::add, 10);
+            assertThat(drained).hasSize(1);
+            assertThat(drained.getFirst().path()).contains("api_key=sk_live_query_123");
+            assertThat(drained.getFirst().routeTemplate()).isEqualTo("/_unmatched");
+
+            // 5. ClassLoader leak check via WeakReference
+            java.net.URLClassLoader childLoader = new java.net.URLClassLoader(new java.net.URL[0], getClass().getClassLoader());
+            java.lang.ref.WeakReference<ClassLoader> clRef = new java.lang.ref.WeakReference<>(childLoader);
+            ClassLoader prevTccl = Thread.currentThread().getContextClassLoader();
+            try {
+                Thread.currentThread().setContextClassLoader(childLoader);
+                DispatcherServletAdvice.onExit(System.nanoTime(), createFakeRequest("GET", "/gc", Map.of()), createFakeResponse(200), null);
+            } finally {
+                Thread.currentThread().setContextClassLoader(prevTccl);
+                childLoader.close();
+                childLoader = null;
+            }
+            for (int i = 0; i < 10 && clRef.get() != null; i++) {
+                System.gc();
+                Thread.sleep(20);
+            }
+            assertThat(clRef.get()).as("Child ClassLoader must not be pinned by SECURITY_HOLDER_CACHE").isNull();
+        } finally {
+            SensorBridge.reset();
+        }
+    }
 }

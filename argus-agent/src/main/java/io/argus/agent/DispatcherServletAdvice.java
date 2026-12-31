@@ -22,6 +22,7 @@ public final class DispatcherServletAdvice {
 
     public static final String BEST_MATCHING_PATTERN_ATTR =
             "org.springframework.web.servlet.HandlerMapping.bestMatchingPattern";
+    private static final String SAVED_PATTERN_ATTR = "io.argus.agent.savedBestMatchingPattern";
 
     private static final String REDACTED = "[REDACTED]";
     private static final String SECURITY_CONTEXT_HOLDER_CLASS =
@@ -38,14 +39,18 @@ public final class DispatcherServletAdvice {
             @Advice.Argument(value = 0, readOnly = false, typing = Assigner.Typing.DYNAMIC) Object request,
             @Advice.Argument(value = 1, readOnly = false, typing = Assigner.Typing.DYNAMIC) Object response
     ) {
-        long startNanos = System.nanoTime();
-        if (request != null && !(request instanceof CapturedPayload)) {
-            request = ServletWrapperBridge.wrapRequest(request);
+        if (request == null || response == null || request instanceof CapturedPayload) {
+            return 0L;
         }
-        if (response != null && !(response instanceof CapturedPayload)) {
+        if (!ServletWrapperBridge.isHttpRequest(request) || !ServletWrapperBridge.isHttpResponse(response)) {
+            return 0L;
+        }
+        long startNanos = System.nanoTime();
+        request = ServletWrapperBridge.wrapRequest(request);
+        if (!(response instanceof CapturedPayload)) {
             response = ServletWrapperBridge.wrapResponse(response);
         }
-        return startNanos;
+        return startNanos == 0L ? 1L : startNanos;
     }
 
     public static void onExit(long startNanos, Object request, Object response) {
@@ -59,17 +64,41 @@ public final class DispatcherServletAdvice {
             @Advice.Argument(value = 1, typing = Assigner.Typing.DYNAMIC) Object response,
             @Advice.Thrown Throwable thrown
     ) {
+        handleExit(startNanos, request, response, thrown);
+    }
+
+    public static void handleExit(long startNanos, Object request, Object response, Throwable thrown) {
         if (request == null || response == null) {
             return;
         }
+        if (startNanos == 0L) {
+            Object pat = invokeWithArg(request, "getAttribute", String.class, BEST_MATCHING_PATTERN_ATTR);
+            if (pat != null && !pat.toString().isBlank()) {
+                invokeTwoArg(request, "setAttribute", String.class, Object.class, SAVED_PATTERN_ATTR, pat.toString());
+            }
+            return;
+        }
 
+        Object asyncStarted = invokeNoArg(request, "isAsyncStarted");
+        if (Boolean.TRUE.equals(asyncStarted)) {
+            if (ServletWrapperBridge.registerAsyncCompletion(
+                    request,
+                    () -> finalizeCaptured(startNanos, request, response, thrown)
+            )) {
+                return;
+            }
+        }
+        finalizeCaptured(startNanos, request, response, thrown);
+    }
+
+    public static void finalizeCaptured(long startNanos, Object request, Object response, Throwable thrown) {
         int reservedBytes = 0;
         byte[] reqBytes = new byte[0];
         boolean reqTruncated = false;
         if (request instanceof CapturedPayload reqWrapper) {
             reqBytes = reqWrapper.capturedBytes();
             reqTruncated = reqWrapper.isPayloadTruncated();
-            reservedBytes += reqWrapper.reservedBytes();
+            reservedBytes += reqWrapper.consumeReservedBytes();
         }
 
         byte[] respBytes = new byte[0];
@@ -77,7 +106,7 @@ public final class DispatcherServletAdvice {
         if (response instanceof CapturedPayload respWrapper) {
             respBytes = respWrapper.capturedBytes();
             respTruncated = respWrapper.isPayloadTruncated();
-            reservedBytes += respWrapper.reservedBytes();
+            reservedBytes += respWrapper.consumeReservedBytes();
         }
 
         try {
@@ -109,7 +138,9 @@ public final class DispatcherServletAdvice {
     ) {
         long durationNanos = Math.max(0L, System.nanoTime() - startNanos);
         String method = invokeString(request, "getMethod", "GET");
-        String path = invokeString(request, "getRequestURI", "/unknown");
+        String uri = invokeString(request, "getRequestURI", "/unknown");
+        String queryString = invokeString(request, "getQueryString", "");
+        String path = (queryString != null && !queryString.isEmpty()) ? (uri + "?" + queryString) : uri;
 
         int status = invokeInt(response, "getStatus", 200);
         if (thrown != null && status < 400) {
@@ -117,9 +148,18 @@ public final class DispatcherServletAdvice {
         }
 
         Object patternAttr = invokeWithArg(request, "getAttribute", String.class, BEST_MATCHING_PATTERN_ATTR);
-        String routeTemplate = (patternAttr != null && !patternAttr.toString().isBlank())
-                ? patternAttr.toString()
-                : (status == 404 ? "/_unmatched" : path);
+        if (patternAttr == null || patternAttr.toString().isBlank()) {
+            patternAttr = invokeWithArg(request, "getAttribute", String.class, SAVED_PATTERN_ATTR);
+        }
+        String pattern = patternAttr != null ? patternAttr.toString().trim() : "";
+        String routeTemplate;
+        if (!pattern.isEmpty() && !(status == 404 && "/**".equals(pattern))) {
+            routeTemplate = pattern;
+        } else if (status == 404) {
+            routeTemplate = "/_unmatched";
+        } else {
+            routeTemplate = stripMatrixParams(uri);
+        }
 
         Map<String, String> reqHeaders = extractRequestHeaders(request);
         Map<String, String> respHeaders = extractResponseHeaders(response);
@@ -293,10 +333,14 @@ public final class DispatcherServletAdvice {
             if (candidate == null) continue;
             Object cached = SECURITY_HOLDER_CACHE.get(candidate);
             if (cached == MISSING_SENTINEL) continue;
-            if (cached instanceof Class<?> cls) return cls;
+            if (cached instanceof java.lang.ref.WeakReference<?> ref) {
+                if (ref.get() instanceof Class<?> cls) {
+                    return cls;
+                }
+            }
             try {
                 Class<?> loaded = Class.forName(SECURITY_CONTEXT_HOLDER_CLASS, false, candidate);
-                SECURITY_HOLDER_CACHE.put(candidate, loaded);
+                SECURITY_HOLDER_CACHE.put(candidate, new java.lang.ref.WeakReference<>(loaded));
                 return loaded;
             } catch (ClassNotFoundException ignored) {
                 SECURITY_HOLDER_CACHE.put(candidate, MISSING_SENTINEL);
@@ -340,6 +384,58 @@ public final class DispatcherServletAdvice {
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    private static void invokeTwoArg(
+            Object target,
+            String methodName,
+            Class<?> arg1Type,
+            Class<?> arg2Type,
+            Object arg1,
+            Object arg2
+    ) {
+        try {
+            String key = methodName + ":" + arg1Type.getName() + ":" + arg2Type.getName();
+            java.util.concurrent.ConcurrentHashMap<String, Object> map = METHOD_CACHE.get(target.getClass());
+            Object cached = map.get(key);
+            Method m;
+            if (cached instanceof Method cm) {
+                m = cm;
+            } else if (cached == MISSING_SENTINEL) {
+                return;
+            } else {
+                try {
+                    m = resolveMethod(target.getClass(), methodName, arg1Type, arg2Type);
+                    map.putIfAbsent(key, m);
+                } catch (NoSuchMethodException e) {
+                    map.putIfAbsent(key, MISSING_SENTINEL);
+                    return;
+                }
+            }
+            m.invoke(target, arg1, arg2);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static String stripMatrixParams(String uri) {
+        if (uri == null || uri.isEmpty() || uri.indexOf(';') < 0) {
+            return uri == null || uri.isEmpty() ? "/unknown" : uri;
+        }
+        StringBuilder sb = new StringBuilder(uri.length());
+        int i = 0;
+        while (i < uri.length()) {
+            char c = uri.charAt(i);
+            if (c == ';') {
+                while (i < uri.length() && uri.charAt(i) != '/') {
+                    i++;
+                }
+                continue;
+            }
+            sb.append(c);
+            i++;
+        }
+        String res = sb.toString();
+        return res.isEmpty() ? "/" : res;
     }
 
     private static Method resolveMethod(Class<?> cls, String methodName, Class<?>... paramTypes)
