@@ -70,6 +70,7 @@ class SensorConfig:
     allow_remote_collector: bool = False
     trust_identity_headers: bool = False
     collector_token: str = ""
+    exclude_paths: frozenset[str] = frozenset()
     privacy: PrivacyPolicy = field(default_factory=PrivacyPolicy.standard)
 
     def __post_init__(self) -> None:
@@ -121,6 +122,8 @@ class SensorConfig:
         )
         flush_ms_raw = source.get("ARGUS_FLUSH_INTERVAL_MS")
         flush_interval_seconds = float(flush_ms_raw) / 1000.0 if flush_ms_raw is not None else 0.10
+        exclude_raw = source.get("ARGUS_EXCLUDE_PATHS") or ""
+        exclude_paths = frozenset(p.strip() for p in exclude_raw.split(",") if p.strip())
 
         return cls(
             service_name=source.get("ARGUS_SERVICE_NAME", "argus-python-service"),
@@ -138,5 +141,6 @@ class SensorConfig:
             allow_remote_collector=_parse_bool(source.get("ARGUS_ALLOW_REMOTE_COLLECTOR", "false")),
             trust_identity_headers=_parse_bool(source.get("ARGUS_TRUST_IDENTITY_HEADERS", "false")),
             collector_token=source.get("ARGUS_COLLECTOR_TOKEN", "").strip(),
+            exclude_paths=exclude_paths,
             privacy=privacy,
         )

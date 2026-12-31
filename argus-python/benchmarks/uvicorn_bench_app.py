@@ -55,15 +55,6 @@ async def _lifespan(app: FastAPI):
             await task
 
 
-class _BenchmarkSensor(ArgusASGIMiddleware):
-    async def __call__(self, scope, receive, send):
-        # Recording the shutdown request would enqueue an event after the final drain.
-        if scope["type"] == "http" and scope["path"] == "/_bench/shutdown_sensor":
-            await self.app(scope, receive, send)
-            return
-        await super().__call__(scope, receive, send)
-
-
 def create_bench_app() -> FastAPI:
     mode = os.environ.get("ARGUS_BENCH_MODE", "baseline").strip().lower()
     collector_url = os.environ.get("ARGUS_COLLECTOR_URL", "http://127.0.0.1:4319/v1/telemetry")
@@ -142,10 +133,12 @@ def create_bench_app() -> FastAPI:
     if mode == "baseline":
         return app
 
+    bench_exclude = frozenset({"/_bench/shutdown_sensor"})
     if mode == "minimal":
         cfg = SensorConfig(
             service_name="bench-uvicorn-minimal",
             collector_url=collector_url,
+            exclude_paths=bench_exclude,
             privacy=PrivacyPolicy.minimal(),
         )
     elif mode == "export_disabled":
@@ -153,6 +146,7 @@ def create_bench_app() -> FastAPI:
             service_name="bench-uvicorn-noexport",
             collector_url=collector_url,
             enable_exporter=False,
+            exclude_paths=bench_exclude,
             privacy=PrivacyPolicy.standard(),
         )
     elif mode == "collector_unavailable":
@@ -164,6 +158,7 @@ def create_bench_app() -> FastAPI:
             failure_threshold=5,
             cooldown_seconds=60.0,
             request_timeout_seconds=0.2,
+            exclude_paths=bench_exclude,
             privacy=PrivacyPolicy.standard(),
         )
     elif mode == "offline_recovery":
@@ -175,6 +170,7 @@ def create_bench_app() -> FastAPI:
             failure_threshold=5,
             cooldown_seconds=1.5,
             request_timeout_seconds=0.25,
+            exclude_paths=bench_exclude,
             privacy=PrivacyPolicy.standard(),
         )
     elif mode == "saturated":
@@ -188,16 +184,18 @@ def create_bench_app() -> FastAPI:
             failure_threshold=5,
             cooldown_seconds=60.0,
             request_timeout_seconds=0.2,
+            exclude_paths=bench_exclude,
             privacy=PrivacyPolicy.standard(),
         )
     else:
         cfg = SensorConfig(
             service_name="bench-uvicorn-standard",
             collector_url=collector_url,
+            exclude_paths=bench_exclude,
             privacy=PrivacyPolicy.standard(),
         )
 
-    app.add_middleware(_BenchmarkSensor, config=cfg)
+    app.add_middleware(ArgusASGIMiddleware, config=cfg)
     return app
 
 

@@ -159,6 +159,7 @@ class ArgusASGIMiddleware:
             resolved_privacy = privacy or self.config.privacy
 
         self._privacy = resolved_privacy
+        self._exclude_paths = frozenset(self.config.exclude_paths)
         self._max_payload_bytes = min(self.config.max_payload_bytes, MAX_PAYLOAD_BYTES)
         self._l1_payload_bytes = min(self._max_payload_bytes, self.config.l1_payload_bytes)
         self._enable_exporter = resolved_enable
@@ -260,6 +261,9 @@ class ArgusASGIMiddleware:
             await self._handle_lifespan(scope, receive, send)
             return
         if scope_type != "http":
+            await self.app(scope, receive, send)
+            return
+        if self._exclude_paths and scope.get("path") in self._exclude_paths:
             await self.app(scope, receive, send)
             return
 

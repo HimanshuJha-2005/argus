@@ -552,3 +552,26 @@ async def test_in_flight_capture_reservation_prevents_concurrent_l2_overshoot():
     assert len(events["/slow-l2"].response_payload) >= 1_500_000
     assert len(events["/concurrent-half-mb"].response_payload) == 262_144
     assert events["/concurrent-half-mb"].payload_truncated is True
+
+
+@pytest.mark.asyncio
+async def test_exclude_paths_bypasses_sensor_capture():
+    from argus_python.config import SensorConfig
+
+    buf = TelemetryBuffer(capacity=16)
+
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"application/json")]})
+        await send({"type": "http.response.body", "body": b'{"ok":true}', "more_body": False})
+
+    wrapped = ArgusASGIMiddleware(
+        app,
+        config=SensorConfig(exclude_paths=frozenset({"/_internal/health"}), enable_exporter=False),
+        buffer=buf,
+    )
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=wrapped), base_url="http://test") as client:
+        assert (await client.get("/_internal/health")).status_code == 200
+        assert (await client.get("/api/orders")).status_code == 200
+
+    events = buf.drain_to(10)
+    assert [e.route_template for e in events] == ["/api/orders"]
