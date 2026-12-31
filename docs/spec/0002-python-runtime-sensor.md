@@ -9,7 +9,7 @@
 
 ## 1. Scope & System Seam
 
-The **Runtime Sensor** (`ArgusASGIMiddleware`) attaches in-process to any ASGI 3.0 web application (FastAPI / Starlette). It captures HTTP transactions post-TLS, extracts framework **Route Templates**, tees request/response bodies up to 64 KB without blocking streaming, and offloads structured **Telemetry Events** to the local **Collector** (`127.0.0.1:4319` / `/tmp/argus.sock`).
+The **Runtime Sensor** (`ArgusASGIMiddleware`) attaches in-process to any ASGI 3.0 web application (FastAPI / Starlette HTTP and WebSockets). It captures transactions post-TLS, extracts framework **Route Templates**, tees request/response bodies up to `256 KB` L1 / `2 MB` L2 without blocking streaming, and offloads structured **Telemetry Events** to the local **Collector** (`127.0.0.1:4319` / `/tmp/argus.sock`).
 
 ## 2. Telemetry Event Wire Schema (14 Fields)
 
@@ -25,8 +25,8 @@ All emitted **Telemetry Events** conform to the canonical wire schema:
 9. `roles` (list[str])
 10. `request_headers` (dict[str, str])
 11. `response_headers` (dict[str, str])
-12. `request_payload` (bytes / UTF-8 text, capped at 65,536 bytes)
-13. `response_payload` (bytes / UTF-8 text, capped at 65,536 bytes)
+12. `request_payload` (bytes / UTF-8 text, adaptive `256 KB` L1 / `2 MB` L2 cap)
+13. `response_payload` (bytes / UTF-8 text, adaptive `256 KB` L1 / `2 MB` L2 cap)
 14. `payload_truncated` (bool)
 
 ## 3. Fail-Safe Invariants

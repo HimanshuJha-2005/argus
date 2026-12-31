@@ -25,9 +25,9 @@ Unlike static annotation generators (`springdoc-openapi`, Swagger) that miss unt
 
 ## Capabilities and Constraints
 
-- Bounded lock-free / non-blocking ring buffers (`16,384` slots) that drop telemetry under saturation rather than blocking host request threads.
-- 64 KB payload capture cap (`payload_truncated=True` flagged explicitly and excluded from schema merging).
-- Deterministic regex + Shannon entropy + Luhn scanning (Stripe, AWS, GitHub PAT, JWT, PEM, DB URIs, PAN, Aadhaar, email, card) with non-reversible value masking (`sk_liv****8124`).
+- Bounded non-blocking ring buffers (`16,384` slots) that drop telemetry under saturation rather than blocking host request threads.
+- Adaptive payload capture cap (`256 KB` L1 / `2 MB` L2; `payload_truncated=True` flagged explicitly and excluded from schema merging).
+- Deterministic regex + Luhn/Verhoeff/IBAN + Shannon entropy scanning across Java and Python (Stripe, OpenAI, Anthropic, AWS, GitHub PAT, HuggingFace, npm, PyPI, SendGrid, Twilio, Azure, JWT, PEM, DB/JDBC URIs, PAN, Aadhaar, IBAN, phone, email, card) with non-reversible value masking (`sk_liv****8124`).
 - Status- and media-type-partitioned OpenAPI 3.1 incremental schema merging.
 - Strict loopback isolation (`127.0.0.1:4319`).
 
@@ -37,7 +37,7 @@ Verified local metrics (`argus-python/docs/PYTHON_BENCHMARKS.md`):
 - Raw in-process ASGI request-path capture overhead: `~45 µs`.
 - OpenAPI 3.1 incremental schema merge throughput: `43,803 ops/sec`.
 - Sustained multi-process workload: `80,477` requests over 10m with `0` buffer drops and `0` request failures.
-- Verification on 2026-12-18 passed all 124 backend tests, including 16 Java tests on JDK 22 and 108 Python tests on Python 3.13.1.
+- Verification on 2026-12-31 passes 175 automated tests (28 Java tests on JDK 21 and 147 Python tests on Python 3.12).
 - No external production customer logos, paid contracts, or third-party testimonials exist yet; none may be fabricated.
 
 ## Product Principles

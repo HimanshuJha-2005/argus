@@ -1,11 +1,11 @@
 # Startup Masterplan: Argus
-*The 100-Eyed Runtime Sentinel: Zero-Overhead, Local-First API & Agent Security*
+*The 100-Eyed Runtime Sentinel: Local-First API & Agent Security*
 
 ---
 
 ## 1. Executive Summary
 
-- **What It Is**: A developer-first, zero-overhead runtime agent that attaches to backend microservices to passively map living API contracts (OpenAPI 3.1), detect undocumented "shadow APIs", uncover broken object-level authorization (BOLA/IDOR), and flag cleartext secrets or PII leaks in real time.
+- **What It Is**: A developer-first, non-blocking runtime agent that attaches to backend microservices to passively map living API contracts (OpenAPI 3.1), detect undocumented "shadow APIs", uncover broken object-level authorization (BOLA/IDOR), and flag cleartext secrets or PII leaks in real time.
 - **Form Factor**: Non-intrusive Java bytecode agent (`-javaagent`) and Python ASGI middleware streaming asynchronously to a local, high-throughput collector daemon and interactive web dashboard.
 - **Core Philosophy**: **100% Local-First & Zero AI-Slop**. No sensitive customer payloads ever leave the developer's infrastructure or VPC. Hardcore systems engineering and deterministic security rules replace unreliable LLM hallucinations.
 - **Roles**:
