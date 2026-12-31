@@ -6,6 +6,7 @@ import argparse
 import importlib
 import json
 import os
+import secrets
 import signal
 import subprocess
 import sys
@@ -43,11 +44,76 @@ def _is_collector_up(collector_url: str) -> bool:
         return False
 
 
-def _start_background_collector(host: str, port: int) -> subprocess.Popen[bytes]:
+def _attach_windows_kill_job(proc: subprocess.Popen[Any]) -> None:
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.windll.kernel32
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            return
+
+        class _BasicLimitInfo(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_int64),
+                ("PerJobUserTimeLimit", ctypes.c_int64),
+                ("LimitFlags", wintypes.DWORD),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", wintypes.DWORD),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", wintypes.DWORD),
+                ("SchedulingClass", wintypes.DWORD),
+            ]
+
+        class _IoCounters(ctypes.Structure):
+            _fields_ = [
+                ("ReadOperationCount", ctypes.c_uint64),
+                ("WriteOperationCount", ctypes.c_uint64),
+                ("OtherOperationCount", ctypes.c_uint64),
+                ("ReadTransferCount", ctypes.c_uint64),
+                ("WriteTransferCount", ctypes.c_uint64),
+                ("OtherTransferCount", ctypes.c_uint64),
+            ]
+
+        class _ExtendedLimitInfo(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", _BasicLimitInfo),
+                ("IoInfo", _IoCounters),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        info = _ExtendedLimitInfo()
+        info.BasicLimitInformation.LimitFlags = 0x00002000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        ok = kernel32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info))
+        if ok and kernel32.AssignProcessToJobObject(job, int(proc._handle)):
+            proc._argus_job_handle = job  # type: ignore[attr-defined]
+        else:
+            kernel32.CloseHandle(job)
+    except Exception:
+        pass
+
+
+def _start_background_collector(
+    host: str,
+    port: int,
+    *,
+    collector_token: str = "",
+) -> subprocess.Popen[bytes]:
     kwargs: dict[str, Any] = {
         "stdout": subprocess.DEVNULL,
         "stderr": subprocess.DEVNULL,
     }
+    env = os.environ.copy()
+    if collector_token:
+        env["ARGUS_COLLECTOR_TOKEN"] = collector_token
+    kwargs["env"] = env
     if os.name == "nt":
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     else:
@@ -56,6 +122,7 @@ def _start_background_collector(host: str, port: int) -> subprocess.Popen[bytes]
         [sys.executable, "-m", "uvicorn", "argus_python.collector:app", "--host", host, "--port", str(port)],
         **kwargs,
     )
+    _attach_windows_kill_job(proc)
     deadline = time.time() + 12.0
     url = f"http://{host}:{port}"
     while time.time() < deadline:
@@ -66,14 +133,25 @@ def _start_background_collector(host: str, port: int) -> subprocess.Popen[bytes]
 
 
 def _terminate_process(proc: subprocess.Popen[Any] | None) -> None:
-    if proc is None or proc.poll() is not None:
+    if proc is None:
         return
-    proc.terminate()
     try:
-        proc.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.wait(timeout=5)
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+    finally:
+        job = getattr(proc, "_argus_job_handle", None)
+        if job and os.name == "nt":
+            try:
+                import ctypes
+
+                ctypes.windll.kernel32.CloseHandle(job)
+            except Exception:
+                pass
 
 
 def _resolve_agent_jar(explicit_agent: Path | None) -> Path:
@@ -160,6 +238,7 @@ def _cmd_gate(args: argparse.Namespace) -> int:
             min_severity=args.min_severity,
             policy_path=args.policy,
             strict_incomplete=args.strict_incomplete,
+            min_endpoints=args.min_endpoints,
         )
     except (urllib.error.HTTPError, urllib.error.URLError, OSError) as exc:
         return _report_collector_error(args.collector_url, exc)
@@ -218,11 +297,18 @@ def _cmd_run(args: argparse.Namespace) -> int:
         return 2
     spawned_collector: subprocess.Popen[bytes] | None = None
 
+    collector_token = (os.environ.get("ARGUS_COLLECTOR_TOKEN") or "").strip()
     if not _is_collector_up(collector_url):
+        if not collector_token:
+            collector_token = secrets.token_urlsafe(24)
         _print_banner(f"Starting local Collector on {collector_url} ...")
-        spawned_collector = _start_background_collector(args.collector_host, args.collector_port)
+        spawned_collector = _start_background_collector(
+            args.collector_host,
+            args.collector_port,
+            collector_token=collector_token,
+        )
     elif args.reset:
-        argus_gate.http_json(f"{collector_url}/v1/reset", method="POST", body={})
+        argus_gate.http_json(f"{collector_url}/v1/reset", method="POST", body={}, token=collector_token or None)
 
     prev_sigterm = signal.getsignal(signal.SIGTERM)
     signal.signal(signal.SIGTERM, lambda *_a: sys.exit(0))
@@ -248,7 +334,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 *extra,
             ]
             try:
-                proc = subprocess.run(cmd)
+                child_env = os.environ.copy()
+                if collector_token:
+                    child_env["ARGUS_COLLECTOR_TOKEN"] = collector_token
+                proc = subprocess.run(cmd, env=child_env)
                 exit_code = int(proc.returncode or 0)
             except KeyboardInterrupt:
                 interrupted = True
@@ -257,7 +346,6 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
             target_app = _load_asgi_target(args.asgi, factory=args.factory)
             service_name = service_name or args.asgi.split(":", 1)[0]
-            collector_token = (os.environ.get("ARGUS_COLLECTOR_TOKEN") or "").strip()
             _print_banner(f"Wrapping ASGI app '{args.asgi}' on http://{args.host}:{args.port}")
             wrapped = ArgusASGIMiddleware(
                 target_app,
@@ -286,6 +374,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
                     min_severity=args.min_severity,
                     policy_path=args.policy,
                     strict_incomplete=args.strict_incomplete,
+                    min_endpoints=args.min_endpoints,
+                    token=collector_token or None,
                 )
             except (urllib.error.HTTPError, urllib.error.URLError, OSError) as exc:
                 return _report_collector_error(collector_url, exc)
@@ -324,6 +414,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_gate.add_argument("--allow-shadow", action="store_true")
     p_gate.add_argument("--allow-drift", action="store_true")
     p_gate.add_argument("--strict-incomplete", action="store_true", help="Fail gate if any payload exceeded the 2 MB capture cap")
+    p_gate.add_argument("--min-endpoints", type=int, default=0, help="Require at least N observed endpoints to pass")
     p_gate.set_defaults(func=_cmd_gate)
 
     p_status = sub.add_parser("status", help="Inspect live Collector KPIs and observed endpoints")
@@ -349,6 +440,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--allow-shadow", action="store_true")
     p_run.add_argument("--allow-drift", action="store_true")
     p_run.add_argument("--strict-incomplete", action="store_true", help="Fail gate if any payload exceeded the 2 MB capture cap")
+    p_run.add_argument("--min-endpoints", type=int, default=0, help="Require at least N observed endpoints to pass")
     p_run.add_argument("extra_args", nargs=argparse.REMAINDER)
     p_run.set_defaults(func=_cmd_run)
 

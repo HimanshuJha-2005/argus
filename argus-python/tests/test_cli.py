@@ -379,3 +379,64 @@ def test_cli_gate_exits_two_on_invalid_policy(tmp_path: Path, monkeypatch, capsy
     code = main(["gate", "--policy", str(policy_file)])
     assert code == 2
     assert "Invalid" in capsys.readouterr().err
+
+
+def test_cli_gate_min_endpoints_and_warns_on_empty_topology(monkeypatch, capsys):
+    from argus_python.cli import main
+
+    monkeypatch.setattr(
+        "argus_python.gate.http_json",
+        lambda url, **kw: {"kpis": {}, "endpoints": []} if "/topology" in url else {"alerts": []},
+    )
+    assert main(["gate"]) == 0
+    assert "0 endpoints observed" in capsys.readouterr().out.lower()
+
+    assert main(["gate", "--min-endpoints", "1"]) == 1
+    assert "FAILED" in capsys.readouterr().out
+
+
+def test_cli_run_generates_ephemeral_collector_token_when_spawning(monkeypatch):
+    from argus_python import cli
+    from argus_python.cli import main
+
+    spawned_env: list[dict[str, str]] = []
+    captured_gate_tokens: list[str | None] = []
+
+    class FakeCollectorProc:
+        _handle = None
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            pass
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            pass
+
+    def fake_start_bg(host, port, *, collector_token=""):
+        spawned_env.append({"token": collector_token})
+        return FakeCollectorProc()
+
+    target = FastAPI()
+    mod = ModuleType("_argus_dummy_tok_mod")
+    mod.app = target  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "_argus_dummy_tok_mod", mod)
+    monkeypatch.delenv("ARGUS_COLLECTOR_TOKEN", raising=False)
+    monkeypatch.setattr(cli, "_is_collector_up", lambda url: False)
+    monkeypatch.setattr(cli, "_start_background_collector", fake_start_bg)
+
+    captured_mw = {}
+
+    def fake_uvicorn_run(app_obj, *, host, port, **kw):
+        captured_mw["mw"] = app_obj
+
+    monkeypatch.setattr("uvicorn.run", fake_uvicorn_run)
+    code = main(["run", "--asgi", "_argus_dummy_tok_mod:app", "--service", "tok-svc"])
+    assert code == 0
+    assert len(spawned_env) == 1
+    assert len(spawned_env[0]["token"]) >= 16
+    assert captured_mw["mw"].config.collector_token == spawned_env[0]["token"]

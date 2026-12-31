@@ -188,6 +188,7 @@ def evaluate_gate(
     fail_on_drift: bool = True,
     fail_on_incomplete: bool = True,
     fail_on_truncated: bool = False,
+    min_endpoints: int = 0,
     policy: dict[str, Any] | None = None,
 ) -> int:
     """Returns 0 if clean, 1 if any security or contract violation is present."""
@@ -204,6 +205,12 @@ def evaluate_gate(
 
     failures: list[str] = []
     warnings: list[str] = []
+    if len(endpoints) == 0:
+        warnings.append(
+            "0 endpoints observed; verify --service name and that traffic reached the app before trusting a pass"
+        )
+    if min_endpoints > 0 and len(endpoints) < min_endpoints:
+        failures.append(f"expected at least {min_endpoints} observed endpoint(s), got {len(endpoints)}")
     if filtered_alerts:
         failures.append(f"{len(filtered_alerts)} secret/PII leak alert(s) detected")
     if fail_on_shadow and shadow_count > 0:
@@ -265,17 +272,27 @@ def run_gate(
     min_severity: str | None = None,
     policy_path: Path | None = None,
     strict_incomplete: bool = False,
+    min_endpoints: int = 0,
+    token: str | None = None,
 ) -> int:
     base = collector_url.rstrip("/")
+
+    def _call_json(url: str, *, method: str = "GET", body: dict[str, Any] | None = None) -> dict[str, Any]:
+        if token is not None:
+            return http_json(url, method=method, body=body, token=token)
+        if body is not None or method != "GET":
+            return http_json(url, method=method, body=body)
+        return http_json(url)
+
     if reset:
-        http_json(f"{base}/v1/reset", method="POST", body={})
+        _call_json(f"{base}/v1/reset", method="POST", body={})
     if contract is not None:
         contract_data = _compact_openapi_contract(json.loads(contract.read_text(encoding="utf-8")))
-        http_json(f"{base}/v1/contract", method="POST", body=contract_data)
+        _call_json(f"{base}/v1/contract", method="POST", body=contract_data)
 
     qs = service_query(service)
-    topology = http_json(f"{base}/v1/topology{qs}")
-    alerts = http_json(f"{base}/v1/alerts{qs}").get("alerts") or []
+    topology = _call_json(f"{base}/v1/topology{qs}")
+    alerts = _call_json(f"{base}/v1/alerts{qs}").get("alerts") or []
     policy = load_policy(policy_path, min_severity=min_severity)
     return evaluate_gate(
         topology=topology,
@@ -283,5 +300,6 @@ def run_gate(
         fail_on_shadow=not allow_shadow,
         fail_on_drift=not allow_drift,
         fail_on_truncated=strict_incomplete,
+        min_endpoints=min_endpoints,
         policy=policy,
     )
