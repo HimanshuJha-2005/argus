@@ -1,5 +1,7 @@
 package io.argus.core.ringbuffer;
 
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicIntegerArray;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.concurrent.atomic.LongAdder;
@@ -11,7 +13,7 @@ import java.util.function.ToIntFunction;
  *
  * Concurrency Characteristics:
  * - Multi-Producer: Lock-free CAS on write sequence (tail).
- * - Single-Consumer: Lock-free read on sequence (head).
+ * - Single-Consumer guard: Non-blocking CAS prevents concurrent drainTo corruption.
  * - Zero-Blocking Invariant: If saturated, drops incoming events via atomic counter,
  *   guaranteeing user request threads are never blocked or delayed.
  *
@@ -24,11 +26,12 @@ final class LockFreeRingBuffer<T> implements TelemetryRingBuffer<T> {
     private final long maxBytes;
     private final ToIntFunction<T> weightEstimator;
     private final AtomicReferenceArray<T> entries;
-    private final int[] entryWeights;
+    private final AtomicIntegerArray entryWeights;
 
     private final AtomicLong tail = new AtomicLong(0);
     private final AtomicLong head = new AtomicLong(0);
     private final AtomicLong currentBytes = new AtomicLong(0);
+    private final AtomicBoolean draining = new AtomicBoolean(false);
 
     private final LongAdder publishedCount = new LongAdder();
     private final LongAdder droppedCount = new LongAdder();
@@ -46,7 +49,7 @@ final class LockFreeRingBuffer<T> implements TelemetryRingBuffer<T> {
         this.maxBytes = maxBytes;
         this.weightEstimator = weightEstimator != null ? weightEstimator : e -> 0;
         this.entries = new AtomicReferenceArray<>(capacity);
-        this.entryWeights = new int[capacity];
+        this.entryWeights = new AtomicIntegerArray(capacity);
     }
 
     @Override
@@ -94,7 +97,7 @@ final class LockFreeRingBuffer<T> implements TelemetryRingBuffer<T> {
 
             if (tail.compareAndSet(currentTail, currentTail + 1)) {
                 int index = (int) (currentTail & mask);
-                entryWeights[index] = weight;
+                entryWeights.set(index, weight);
                 entries.set(index, event);
                 publishedCount.increment();
                 return true;
@@ -117,39 +120,50 @@ final class LockFreeRingBuffer<T> implements TelemetryRingBuffer<T> {
             return 0;
         }
 
-        int drained = 0;
-        long batchBytes = 0L;
-        while (drained < maxElements) {
-            long currentHead = head.get();
-            long currentTail = tail.get();
-
-            if (currentHead >= currentTail) {
-                break; // Buffer is empty
-            }
-
-            int index = (int) (currentHead & mask);
-            T item = entries.get(index);
-            if (item == null) {
-                // Producer claimed slot but has not completed volatile set yet
-                break;
-            }
-
-            int weight = entryWeights[index];
-            if (maxBatchBytes > 0L && drained > 0 && (batchBytes + weight) > maxBatchBytes) {
-                break;
-            }
-            entryWeights[index] = 0;
-            // Clear entry to avoid memory retention and advance read cursor
-            entries.set(index, null);
-            head.lazySet(currentHead + 1);
-            if (maxBytes > 0 && weight > 0) {
-                currentBytes.addAndGet(-weight);
-            }
-            batchBytes += Math.max(0, weight);
-            consumer.accept(item);
-            drained++;
+        if (!draining.compareAndSet(false, true)) {
+            return 0;
         }
-        return drained;
+        try {
+            int drained = 0;
+            long batchBytes = 0L;
+            while (drained < maxElements) {
+                long currentHead = head.get();
+                long currentTail = tail.get();
+
+                if (currentHead >= currentTail) {
+                    break; // Buffer is empty
+                }
+
+                int index = (int) (currentHead & mask);
+                T item = entries.get(index);
+                for (int spin = 0; spin < 64 && item == null; spin++) {
+                    Thread.onSpinWait();
+                    item = entries.get(index);
+                }
+                if (item == null) {
+                    // Producer claimed slot but has not completed volatile set yet
+                    break;
+                }
+
+                int weight = entryWeights.get(index);
+                if (maxBatchBytes > 0L && drained > 0 && (batchBytes + weight) > maxBatchBytes) {
+                    break;
+                }
+                entryWeights.set(index, 0);
+                // Clear entry to avoid memory retention and advance read cursor
+                entries.set(index, null);
+                head.lazySet(currentHead + 1);
+                if (maxBytes > 0 && weight > 0) {
+                    currentBytes.addAndGet(-weight);
+                }
+                batchBytes += Math.max(0, weight);
+                consumer.accept(item);
+                drained++;
+            }
+            return drained;
+        } finally {
+            draining.set(false);
+        }
     }
 
     @Override

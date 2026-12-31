@@ -112,4 +112,75 @@ class TelemetryRingBufferTest {
 
         assertThat(drainedCount.get()).isEqualTo((int) buffer.publishedCount());
     }
+
+    @Test
+    @DisplayName("Concurrent drainTo callers must never duplicate events or corrupt currentBytes")
+    void shouldRemainConsistentUnderConcurrentDrainTo() throws InterruptedException {
+        TelemetryRingBuffer<Integer> buffer = TelemetryRingBuffer.create(1024, 1_000_000L, e -> 128);
+        int producers = 4;
+        int itemsPerProducer = 5000;
+        ExecutorService pool = Executors.newFixedThreadPool(producers + 2);
+        CountDownLatch start = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(producers + 2);
+        java.util.Set<Integer> seen = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        AtomicInteger duplicates = new AtomicInteger(0);
+        AtomicInteger totalDrained = new AtomicInteger(0);
+        java.util.concurrent.atomic.AtomicBoolean producersDone = new java.util.concurrent.atomic.AtomicBoolean(false);
+
+        for (int p = 0; p < producers; p++) {
+            final int base = p * itemsPerProducer;
+            pool.submit(() -> {
+                try {
+                    start.await();
+                    for (int i = 0; i < itemsPerProducer; i++) {
+                        buffer.offer(base + i);
+                    }
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    done.countDown();
+                }
+            });
+        }
+        for (int c = 0; c < 2; c++) {
+            pool.submit(() -> {
+                try {
+                    start.await();
+                    while (!producersDone.get() || buffer.size() > 0) {
+                        int n = buffer.drainTo(v -> {
+                            totalDrained.incrementAndGet();
+                            if (!seen.add(v)) {
+                                duplicates.incrementAndGet();
+                            }
+                        }, 64);
+                        if (n == 0) {
+                            Thread.onSpinWait();
+                        }
+                    }
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    done.countDown();
+                }
+            });
+        }
+
+        start.countDown();
+        Thread.sleep(150);
+        producersDone.set(true);
+        assertThat(done.await(10, TimeUnit.SECONDS)).isTrue();
+        pool.shutdownNow();
+
+        buffer.drainTo(v -> {
+            totalDrained.incrementAndGet();
+            if (!seen.add(v)) {
+                duplicates.incrementAndGet();
+            }
+        }, producers * itemsPerProducer);
+
+        assertThat(duplicates.get()).isZero();
+        assertThat(totalDrained.get()).isEqualTo((int) buffer.publishedCount());
+        assertThat(buffer.size()).isZero();
+        assertThat(buffer.currentBytes()).isZero();
+    }
 }
