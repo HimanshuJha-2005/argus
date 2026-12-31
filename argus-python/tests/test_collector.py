@@ -602,3 +602,127 @@ def test_collector_scans_headers_and_isolates_alerts_and_drops_by_service():
     alerts_b = client.get("/v1/alerts?service=svc-b").json()["alerts"]
     assert len(alerts_b) == 1
     assert alerts_b[0]["severity"] == "CRITICAL"
+
+
+def test_collector_recursive_ref_multi_hop_and_cross_site_get_and_global_alert_cap():
+    from argus_python.collector import MAX_TOTAL_ALERTS
+
+    state = CollectorState()
+    app = create_collector_app(state)
+    client = TestClient(app)
+
+    # 1. Cross-site GET to /v1/alerts must be blocked
+    cross_get = client.get("/v1/alerts", headers={"Sec-Fetch-Site": "cross-site"})
+    assert cross_get.status_code == 403
+
+    # 2. Recursive schema Node -> next -> Node must validate beyond hop 1
+    client.post(
+        "/v1/contract",
+        json={
+            "openapi": "3.1.0",
+            "components": {
+                "schemas": {
+                    "Node": {
+                        "type": "object",
+                        "required": ["id"],
+                        "properties": {
+                            "id": {"type": "integer"},
+                            "next": {"$ref": "#/components/schemas/Node"},
+                        },
+                    }
+                }
+            },
+            "paths": {
+                "/tree": {
+                    "get": {
+                        "responses": {
+                            "200": {
+                                "description": "OK",
+                                "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Node"}}},
+                            }
+                        }
+                    }
+                }
+            },
+        },
+    )
+    bad_tree = TelemetryEvent.create(
+        http_method="GET",
+        route_template="/tree",
+        path="/tree",
+        response_status=200,
+        duration_nanos=100_000,
+        response_headers={"content-type": "application/json"},
+        response_payload=b'{"id":1,"next":{"id":2,"next":{"id":"WRONG"}}}',
+    )
+    client.post("/v1/telemetry", json={"service": "tree-svc", "runtime": "python", "events": [bad_tree.to_wire_dict()]})
+    tree_ep = client.get("/v1/topology?service=tree-svc").json()["endpoints"][0]
+    assert tree_ep["has_drift"] is True
+    assert "next.next.id" in " | ".join(tree_ep["drift_reasons"])
+
+    # 3. Global alert cap across many services prevents unbounded memory growth
+    for svc_idx in range(25):
+        ev = TelemetryEvent.create(
+            http_method="GET",
+            route_template="/leak",
+            path="/leak",
+            response_status=200,
+            duration_nanos=10_000,
+            response_payload=("sk_live_" + "000000000000000000000003").encode("utf-8"),
+        )
+        client.post(
+            "/v1/telemetry",
+            json={"service": f"noisy-{svc_idx}", "runtime": "python", "events": [ev.to_wire_dict()] * 150},
+        )
+    assert len(state.list_alerts()) <= MAX_TOTAL_ALERTS
+
+
+def test_collector_scans_query_params_and_handles_client_disconnect():
+    import asyncio
+    from starlette.requests import ClientDisconnect
+
+    state = CollectorState()
+    app = create_collector_app(state)
+    client = TestClient(app)
+
+    ev_q = TelemetryEvent.create(
+        http_method="GET",
+        route_template="/search",
+        path="/search?api_key=sk_live_" + "000000000000000000000004",
+        response_status=200,
+        duration_nanos=10_000,
+    )
+    client.post("/v1/telemetry", json={"service": "q-svc", "runtime": "python", "events": [ev_q.to_wire_dict()]})
+    alerts_q = client.get("/v1/alerts?service=q-svc").json()["alerts"]
+    assert any("Stripe API Key" in a["description"] for a in alerts_q)
+
+    async def disconnected_send(msg):
+        return None
+
+    async def disconnected_recv():
+        raise ClientDisconnect()
+
+    async def call_guard_disconnect():
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/v1/telemetry",
+            "raw_path": b"/v1/telemetry",
+            "query_string": b"",
+            "headers": [(b"host", b"127.0.0.1:4319"), (b"content-type", b"application/json")],
+            "client": ("127.0.0.1", 12345),
+            "server": ("127.0.0.1", 4319),
+        }
+        messages = []
+
+        async def send(msg):
+            messages.append(msg)
+
+        await app(scope, disconnected_recv, send)
+        return messages
+
+    msgs = asyncio.run(call_guard_disconnect())
+    assert msgs and msgs[0]["status"] == 499

@@ -4,18 +4,22 @@ from __future__ import annotations
 
 import base64
 import hmac
+import json
 import math
 import os
+import queue
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, unquote_plus, urlparse
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.requests import ClientDisconnect
 
 from argus_python.config import FRAMEWORK_DOC_PATHS
 from argus_python.scanners.inspector import PayloadInspector
@@ -31,6 +35,7 @@ MAX_STATUS_CODES_PER_ENDPOINT = 64
 MAX_ACCUMULATORS_PER_ENDPOINT = 32
 MAX_DURATION_NANOS = 86_400_000_000_000  # 24h in ns; prevents IEEE-754 float OverflowError
 MAX_ALERTS = 200
+MAX_TOTAL_ALERTS = 2000
 MAX_REF_DEPTH = 32
 MAX_TELEMETRY_BODY_BYTES = 32 * 1024 * 1024
 MAX_CONTRACT_BODY_BYTES = 64 * 1024 * 1024
@@ -114,9 +119,81 @@ class CollectorState:
         self._header_inspector = PayloadInspector(
             InspectionPolicy(scan_secrets=True, scan_pii=True, scan_entropy=False, infer_schema=False)
         )
+        self._ingest_queue: queue.Queue[TelemetryBatchIn] = queue.Queue(maxsize=256)
+        self._pending_lock = threading.Lock()
+        self._pending_cv = threading.Condition(self._pending_lock)
+        self._in_flight_batches = 0
+        self._worker = threading.Thread(
+            target=self._ingest_worker_loop,
+            name="argus-collector-ingest",
+            daemon=True,
+        )
+        self._worker.start()
         self.reset()
 
+    def _ingest_worker_loop(self) -> None:
+        while True:
+            batch = self._ingest_queue.get()
+            try:
+                self.ingest_batch(batch)
+            except Exception:
+                pass
+            finally:
+                self._ingest_queue.task_done()
+                with self._pending_lock:
+                    self._in_flight_batches = max(0, self._in_flight_batches - 1)
+                    if self._in_flight_batches == 0:
+                        self._pending_cv.notify_all()
+
+    def flush_pending(self, timeout_seconds: float = 10.0) -> None:
+        deadline = time.monotonic() + timeout_seconds
+        with self._pending_lock:
+            while self._in_flight_batches > 0:
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    break
+                self._pending_cv.wait(timeout=rem)
+
+    @staticmethod
+    def _is_valid_event_envelope(raw: Any) -> bool:
+        if not isinstance(raw, dict):
+            return False
+        try:
+            raw_status = raw.get("response_status")
+            if raw_status is not None:
+                int(raw_status)
+            int(raw.get("duration_nanos") or 0)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        return True
+
+    def enqueue_batch(self, batch: TelemetryBatchIn) -> int:
+        valid_events = [raw for raw in batch.events[:MAX_BATCH_EVENTS] if self._is_valid_event_envelope(raw)]
+        filtered_batch = TelemetryBatchIn(
+            service=batch.service,
+            runtime=batch.runtime,
+            producer_id=batch.producer_id,
+            dropped_events_total=batch.dropped_events_total,
+            export_failed_events_total=batch.export_failed_events_total,
+            events=valid_events,
+        )
+        accepted = len(valid_events)
+        with self._pending_lock:
+            self._in_flight_batches += 1
+        try:
+            self._ingest_queue.put_nowait(filtered_batch)
+            return accepted
+        except queue.Full:
+            try:
+                return self.ingest_batch(filtered_batch)
+            finally:
+                with self._pending_lock:
+                    self._in_flight_batches = max(0, self._in_flight_batches - 1)
+                    if self._in_flight_batches == 0:
+                        self._pending_cv.notify_all()
+
     def reset(self) -> None:
+        self.flush_pending()
         with self._lock:
             self.endpoints: dict[str, EndpointRecord] = {}
             self.alerts: list[dict[str, Any]] = []
@@ -230,6 +307,7 @@ class CollectorState:
         }
 
     def set_contract(self, contract: dict[str, Any]) -> None:
+        self.flush_pending()
         validated = self._validate_contract(contract)
         with self._lock:
             self._contract_epoch += 1
@@ -294,6 +372,16 @@ class CollectorState:
             raw_roles = raw.get("roles")
             roles = [str(r)[:64] for r in raw_roles[:32]] if isinstance(raw_roles, (list, tuple)) else []
             req_headers = raw.get("request_headers") if isinstance(raw.get("request_headers"), dict) else {}
+            pre_query_alerts: list[dict[str, Any]] = []
+            raw_query_alerts = req_headers.get("x-argus-query-alerts")
+            if isinstance(raw_query_alerts, str) and raw_query_alerts:
+                req_headers = {k: v for k, v in req_headers.items() if k != "x-argus-query-alerts"}
+                try:
+                    parsed_q = json.loads(raw_query_alerts)
+                    if isinstance(parsed_q, list):
+                        pre_query_alerts = [q for q in parsed_q if isinstance(q, dict)]
+                except Exception:
+                    pass
             resp_headers = raw.get("response_headers") if isinstance(raw.get("response_headers"), dict) else {}
             event_id = str(raw.get("event_id") or "evt")[:128]
         except (TypeError, ValueError, OverflowError):
@@ -307,6 +395,11 @@ class CollectorState:
         resp_report = self._inspector.inspect(resp_bytes)
         req_header_findings = self._inspect_headers(req_headers)
         resp_header_findings = self._inspect_headers(resp_headers)
+        query_findings: tuple[Any, ...] = ()
+        if "?" in path:
+            raw_qs = path.split("?", 1)[1]
+            if raw_qs:
+                query_findings = self._header_inspector.inspect(unquote_plus(raw_qs)).findings
         req_obs = self._precompute_schema_observation(req_bytes, req_report, is_truncated=payload_truncated)
         resp_obs = self._precompute_schema_observation(resp_bytes, resp_report, is_truncated=payload_truncated)
         return {
@@ -330,6 +423,8 @@ class CollectorState:
             "resp_report": resp_report,
             "req_header_findings": req_header_findings,
             "resp_header_findings": resp_header_findings,
+            "query_findings": query_findings,
+            "pre_query_alerts": pre_query_alerts,
             "req_obs": req_obs,
             "resp_obs": resp_obs,
         }
@@ -476,6 +571,24 @@ class CollectorState:
         )
         _emit_findings("request header", item["req_header_findings"], trunc=False, suppressed=0)
         _emit_findings("response header", item["resp_header_findings"], trunc=False, suppressed=0)
+        _emit_findings("query string", item["query_findings"], trunc=False, suppressed=0)
+        for q_alert in item.get("pre_query_alerts") or ():
+            ep.leak_count += 1
+            self._alert_seq += 1
+            self._insert_alert(
+                {
+                    "id": f"{item['event_id']}-{self._alert_seq}",
+                    "timestamp_epoch_ms": item["timestamp_epoch_ms"],
+                    "service": service,
+                    "endpoint": ep.endpoint_key,
+                    "category": str(q_alert.get("category") or "SECRET_LEAK"),
+                    "severity": str(q_alert.get("severity") or "HIGH"),
+                    "description": f"{q_alert.get('description') or 'Secret Leak'} (query string)",
+                    "matched_sample": str(q_alert.get("matched_sample") or ""),
+                    "inspection_truncated": False,
+                    "findings_suppressed": 0,
+                }
+            )
         self._evaluate_contract(ep)
 
     def _insert_alert(self, alert: dict[str, Any]) -> None:
@@ -484,19 +597,29 @@ class CollectorState:
         service_indices = [
             idx for idx, existing in enumerate(self.alerts) if existing.get("service") == target_service
         ]
-        if len(service_indices) <= MAX_ALERTS:
-            return
-        # Evict oldest lowest-severity alert within this service so another service's noise never flushes it.
-        drop_idx = service_indices[-1]
-        lowest_rank = _ALERT_SEVERITY_RANK.get(str(self.alerts[drop_idx].get("severity", "LOW")), 0)
-        for idx in reversed(service_indices):
-            r = _ALERT_SEVERITY_RANK.get(str(self.alerts[idx].get("severity", "LOW")), 0)
-            if r < lowest_rank:
-                lowest_rank = r
-                drop_idx = idx
-                if lowest_rank == 0:
-                    break
-        self.alerts.pop(drop_idx)
+        if len(service_indices) > MAX_ALERTS:
+            # Evict oldest lowest-severity alert within this service so another service's noise never flushes it.
+            drop_idx = service_indices[-1]
+            lowest_rank = _ALERT_SEVERITY_RANK.get(str(self.alerts[drop_idx].get("severity", "LOW")), 0)
+            for idx in reversed(service_indices):
+                r = _ALERT_SEVERITY_RANK.get(str(self.alerts[idx].get("severity", "LOW")), 0)
+                if r < lowest_rank:
+                    lowest_rank = r
+                    drop_idx = idx
+                    if lowest_rank == 0:
+                        break
+            self.alerts.pop(drop_idx)
+        while len(self.alerts) > MAX_TOTAL_ALERTS:
+            drop_idx = len(self.alerts) - 1
+            lowest_rank = _ALERT_SEVERITY_RANK.get(str(self.alerts[drop_idx].get("severity", "LOW")), 0)
+            for idx in range(len(self.alerts) - 1, -1, -1):
+                r = _ALERT_SEVERITY_RANK.get(str(self.alerts[idx].get("severity", "LOW")), 0)
+                if r < lowest_rank:
+                    lowest_rank = r
+                    drop_idx = idx
+                    if lowest_rank == 0:
+                        break
+            self.alerts.pop(drop_idx)
 
     @staticmethod
     def _contract_base_prefixes(contract: dict[str, Any]) -> list[str]:
@@ -561,11 +684,13 @@ class CollectorState:
         if not isinstance(schema, dict):
             return {}, seen_refs
         cur: dict[str, Any] = schema
-        seen = seen_refs
+        # Only track direct alias chains within this node so multi-hop structural recursion
+        # (e.g. Node -> next -> Node) validates cleanly up to MAX_REF_DEPTH.
+        chain_seen: set[str] = set()
         for _ in range(MAX_REF_DEPTH):
             ref = cur.get("$ref")
-            if not (isinstance(ref, str) and ref.startswith("#/") and ref not in seen):
-                return cur, seen
+            if not (isinstance(ref, str) and ref.startswith("#/") and ref not in chain_seen):
+                return cur, seen_refs
             target: Any = contract
             for part in ref[2:].split("/"):
                 unescaped = unquote(part.replace("~1", "/").replace("~0", "~"))
@@ -575,11 +700,11 @@ class CollectorState:
                     target = None
                     break
             if not isinstance(target, dict):
-                return cur, seen
+                return cur, seen_refs
             siblings = {k: v for k, v in cur.items() if k != "$ref"}
-            seen = seen | {ref}
+            chain_seen.add(ref)
             cur = {**target, **siblings} if siblings else target
-        return cur, seen
+        return cur, seen_refs
 
     @classmethod
     def _merge_all_of_schema(
@@ -906,12 +1031,14 @@ class CollectorState:
         return sorted_vals[idx]
 
     def list_alerts(self, service: str | None = None) -> list[dict[str, Any]]:
+        self.flush_pending()
         with self._lock:
             if not service:
                 return list(self.alerts)
             return [a for a in self.alerts if a.get("service") == service]
 
     def build_topology(self, service: str | None = None) -> dict[str, Any]:
+        self.flush_pending()
         with self._lock:
             if not service:
                 dropped_total = sum(self._producer_drops.values())
@@ -1045,6 +1172,7 @@ class CollectorState:
         }
 
     def build_openapi(self, service: str | None = None) -> dict[str, Any]:
+        self.flush_pending()
         with self._lock:
             snapshots = [
                 (
@@ -1122,6 +1250,9 @@ def create_collector_app(
     @app.middleware("http")
     async def security_guard(request: Request, call_next: Any) -> Any:
         if request.url.path != "/health" and request.method != "OPTIONS":
+            sec_fetch_site = (request.headers.get("sec-fetch-site") or "").lower()
+            if sec_fetch_site == "cross-site":
+                return JSONResponse(status_code=403, content={"detail": "Forbidden cross-site request"})
             if expected_token:
                 auth_header = request.headers.get("authorization") or ""
                 if not auth_header.startswith("Bearer ") or not hmac.compare_digest(
@@ -1132,9 +1263,6 @@ def create_collector_app(
                 origin = request.headers.get("origin")
                 if origin and origin not in _ALLOWED_ORIGINS:
                     return JSONResponse(status_code=403, content={"detail": "Forbidden origin"})
-                sec_fetch_site = (request.headers.get("sec-fetch-site") or "").lower()
-                if sec_fetch_site == "cross-site":
-                    return JSONResponse(status_code=403, content={"detail": "Forbidden cross-site request"})
                 ct = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
                 if request.url.path in {"/v1/telemetry", "/v1/contract"} and ct != "application/json":
                     return JSONResponse(status_code=415, content={"detail": "Unsupported Media Type"})
@@ -1160,11 +1288,14 @@ def create_collector_app(
                     # Streaming byte cap when Content-Length is missing or spoofed
                     total_bytes = 0
                     chunks: list[bytes] = []
-                    async for chunk in request.stream():
-                        total_bytes += len(chunk)
-                        if total_bytes > max_body:
-                            return JSONResponse(status_code=413, content={"detail": "Payload Too Large"})
-                        chunks.append(chunk)
+                    try:
+                        async for chunk in request.stream():
+                            total_bytes += len(chunk)
+                            if total_bytes > max_body:
+                                return JSONResponse(status_code=413, content={"detail": "Payload Too Large"})
+                            chunks.append(chunk)
+                    except ClientDisconnect:
+                        return JSONResponse(status_code=499, content={"detail": "Client Closed Request"})
                     request._body = b"".join(chunks)
         return await call_next(request)
 
@@ -1174,7 +1305,7 @@ def create_collector_app(
 
     @app.post("/v1/telemetry")
     def ingest(batch: TelemetryBatchIn) -> dict[str, int]:
-        count = store.ingest_batch(batch)
+        count = store.enqueue_batch(batch)
         return {"ingested": count}
 
     @app.get("/v1/topology")
