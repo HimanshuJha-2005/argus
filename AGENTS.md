@@ -5,7 +5,7 @@ This file governs how all AI agents operate within this repository.
 ---
 
 ## 1. Core Mission & Philosophy
-* **What is Argus**: A 100% local-first, zero-overhead runtime security and living contract sentinel for microservices and AI agent tool calls.
+* **What is Argus**: A 100% local-first, non-blocking, bounded-overhead runtime security and living contract sentinel for microservices and AI agent tool calls.
 * **The Rule**: **Zero AI Slop**. No hallucinated layers, no pass-through boilerplate, no fake abstractions. Build deep modules with small interfaces and high leverage (Ousterhout / Matt Pokrzywnicki principles).
 
 ---
@@ -33,7 +33,7 @@ Agents working in this codebase **must** use canonical domain terminology:
 │ Python Runtime, Scanners & UI                          │
 │ • Scope: `argus-python` (FastAPI/ASGI Middleware)      │
 │ • Scope: PII / Secret Entropy Scanners                 │
-│ • Scope: `argus-ui` (React Dashboard & Inspector)      │
+│ • Scope: `argus-ui` (React Landing Page & Quickstart Guide) │
 ├────────────────────────────────────────────────────────┤
 │ Documentation & DevRel                                 │
 │ • Scope: Documentation, Quickstart Guides              │

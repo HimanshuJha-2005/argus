@@ -36,8 +36,8 @@ Argus runs **inside the application process** after TLS termination:
 
 | Capability | Static OpenAPI (`springdoc` / FastAPI) | External Proxy / eBPF | **Argus** |
 | :--- | :--- | :--- | :--- |
-| Exact framework **Route Templates** (`/api/owners/{ownerId}`) | Yes | Heuristic guessing | **Yes (`DispatcherServlet` / ASGI)** |
-| Runtime `@ControllerAdvice` & custom `422`/`400`/`500` envelopes | Often missed | Yes (plaintext only) | **Yes (post-TLS)** |
+| Exact framework **Route Templates** (`/api/owners/{ownerId}`) | Yes | Heuristic guessing | **Yes (Servlet / ASGI)** |
+| Runtime `@ControllerAdvice`, Servlet `Filter` & custom `422`/`400`/`500` envelopes | Often missed | Yes (plaintext only) | **Yes (post-TLS)** |
 | Live cleartext **Secret & PII leak** alerts (`sk_live`, AWS, JWT, PII) | No | Partial (needs MITM) | **Yes (masked local alerts)** |
 | **100% local-first** (no payloads leave host / CI runner) | Local | Cluster / Cloud agent | **Yes (`127.0.0.1:4319`)** |
 
@@ -53,10 +53,8 @@ Verified live against unmodified [`spring-petclinic-rest`](https://github.com/sp
 
 ```text
 # 1. Spring Boot 4 / SpringDoc (/petclinic/v3/api-docs)
-$ java -javaagent:argus-agent.jar -jar spring-petclinic-rest-4.0.2.jar
-[Argus] Runtime sensor initialized with capacity 16384
-
-$ python scripts/argus_ci_gate.py --contract petclinic_declared_openapi.json
+$ argus run --jar spring-petclinic-rest-4.0.2.jar --service petclinic
+$ argus gate --service petclinic --contract petclinic_declared_openapi.json
 [ARGUS CI GATE] FAILED:
   - 56 secret/PII leak alert(s) detected
   - 3 undocumented shadow endpoint(s) detected
@@ -66,7 +64,7 @@ $ python scripts/argus_ci_gate.py --contract petclinic_declared_openapi.json
 
 ```text
 # 2. FastAPI 0.165 (/openapi.json with custom @app.exception_handler)
-$ python scripts/argus_ci_gate.py --contract realworld_openapi.json
+$ argus gate --service conduit-fastapi --contract realworld_openapi.json
 [ARGUS CI GATE] FAILED:
   - 10 secret/PII leak alert(s) detected
   - 1 undocumented shadow endpoint(s) detected
@@ -77,7 +75,13 @@ $ python scripts/argus_ci_gate.py --contract realworld_openapi.json
   -   GET /api/articles/{slug}: undeclared HTTP status(es): 404
 ```
 
-Static generators document what controllers *meant* to return. Argus verifies what `@ControllerAdvice`, custom exception handlers, and filters *actually* emit—and masks leaked secrets/PII locally (`sk_liv...8124`, `eyJhbG...oSqo`).
+Static generators document what controllers *meant* to return. Argus verifies what `@ControllerAdvice`, Servlet `Filter`s, custom exception handlers, and endpoints *actually* emit—and masks leaked secrets/PII locally (`sk_liv...8124`, `eyJhbG...oSqo`).
+
+### Current Scope & Known Boundaries
+
+- **Java (`-javaagent`):** Covers Servlet/Spring MVC (`Filter.doFilter`, `HttpServlet.service`, `DispatcherServlet.doDispatch`, `AsyncListener` for `StreamingResponseBody`/`CompletableFuture`, URL query strings, and `x-www-form-urlencoded` forms). Non-Servlet reactive stacks (**Spring WebFlux / Reactor Netty**) are not instrumented yet.
+- **Python (`ArgusASGIMiddleware`):** Covers ASGI 3.0 HTTP and WebSocket scopes (FastAPI, Starlette, raw ASGI with ID/UUID path normalization). Async batch HTTP export trades CPU on trivial micro-routes (`+67–83%` CPU in [Python benchmarks](./argus-python/docs/PYTHON_BENCHMARKS.md)).
+- **Payload Capture:** Adaptive `256 KB` L1 / `2 MB` L2 bounds with binary and compressed bodies (`image/*`, `multipart/form-data`, `gzip`, `br`) bypassed on the request path by design.
 
 ---
 
@@ -92,8 +96,8 @@ Request Thread ──▶ ByteBuddy / ASGI Hook ──▶ Bounded Buffer (16,384 
 
 | Guarantee | Implementation | Measured Verification |
 | :--- | :--- | :--- |
-| **Zero-Blocking Request Path** | Lock-free / bounded `16,384`-slot buffers drop on saturation | `p50` `14.879ms` $\rightarrow$ `14.366ms`, `p99` `31.030ms` $\rightarrow$ `30.026ms` on `argus-sample` fat-JAR ([Java benchmarks](./docs/JAVA_BENCHMARKS.md)) |
-| **Crash-Free Classloading** | Shaded `net.bytebuddy` & `com.fasterxml.jackson` under `io.argus.agent.shadow.*` | Verified across Spring Boot 3.4 & Spring Boot 4 / Jackson 3 |
+| **Zero-Blocking Request Path** | Bounded `16,384`-slot buffers drop on saturation | `p50` `14.879ms` $\rightarrow$ `14.366ms`, `p99` `31.030ms` $\rightarrow$ `30.026ms` on `argus-sample` fat-JAR ([Java benchmarks](./docs/JAVA_BENCHMARKS.md)) |
+| **Crash-Free Classloading** | Shaded `net.bytebuddy` under `io.argus.agent.shadow.*`; Jackson excluded from agent JAR | Verified across Spring Boot 3.4 & Spring Boot 4 / Jackson 3 |
 | **Resilient Telemetry Export** | Circuit-breaker + bounded queue; Collector outage never degrades app | `0` HTTP errors under `600`-req saturation ([Python benchmarks](./argus-python/docs/PYTHON_BENCHMARKS.md)) |
 | **Strict Loopback Privacy** | Loopback-only ingestion, `256 KB` L1 / `2 MB` L2 cap, irreversible masking (`sk_liv...8124`) | Raw payloads discarded; truncated payloads excluded from schema merge |
 
@@ -172,19 +176,19 @@ argus gate --service orders-python --contract path/to/openapi.json --min-severit
 ```
 
 <details>
-<summary><strong>Build from Source & Run Full Test Suites (134 Tests)</strong></summary>
+<summary><strong>Build from Source & Run Full Test Suites (175 Tests)</strong></summary>
 
 ```bash
 git clone https://github.com/HimanshuJha-2005/argus.git
 cd argus
 
-# Python CLI, ASGI Runtime Sensor, scanners & Collector (115 tests)
+# Python CLI, ASGI Runtime Sensor, scanners & Collector (147 tests)
 python -m venv .venv
 source .venv/bin/activate   # PowerShell: .\.venv\Scripts\Activate.ps1
 pip install -e "./argus-python[dev]"
 python -m pytest argus-python/tests
 
-# Java engine, Byte Buddy Runtime Sensor & Spring Boot sample (19 tests)
+# Java engine, Byte Buddy Runtime Sensor & Spring Boot sample (28 tests)
 mvn test package
 
 # Landing page build & browser E2E suite
