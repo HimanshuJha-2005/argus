@@ -15,6 +15,8 @@ from typing import Any
 from argus_python.config import is_loopback_url
 
 _SEVERITY_RANK = {"LOW": 0, "MEDIUM": 1, "HIGH": 2, "CRITICAL": 3}
+_ALLOWED_POLICY_KEYS = frozenset({"min_severity", "ignore_categories", "ignore_routes", "ignore_alerts"})
+_ALLOWED_RULE_KEYS = frozenset({"endpoint", "category", "severity", "description_contains"})
 _CONTRACT_DOC_KEYS = frozenset({"description", "summary", "externalDocs", "tags", "example", "examples"})
 
 
@@ -73,6 +75,48 @@ def service_query(service: str | None) -> str:
     return f"?service={urllib.parse.quote(service)}" if service else ""
 
 
+def _validate_policy(policy: dict[str, Any]) -> None:
+    if not isinstance(policy, dict):
+        raise ValueError("Policy must be a JSON object")
+    unknown_top = set(policy) - _ALLOWED_POLICY_KEYS
+    if unknown_top:
+        raise ValueError(f"Unsupported policy key(s): {sorted(unknown_top)}")
+
+    min_sev = policy.get("min_severity")
+    if min_sev is not None:
+        if not isinstance(min_sev, str) or min_sev.upper() not in _SEVERITY_RANK:
+            raise ValueError(f"Invalid min_severity {min_sev!r}; expected one of {sorted(_SEVERITY_RANK)}")
+
+    for list_key in ("ignore_categories", "ignore_routes"):
+        vals = policy.get(list_key)
+        if vals is None:
+            continue
+        if not isinstance(vals, list) or any(not isinstance(v, str) or not v.strip() for v in vals):
+            raise ValueError(f"Policy '{list_key}' must be a list of non-empty strings")
+
+    rules = policy.get("ignore_alerts")
+    if rules is not None:
+        if not isinstance(rules, list):
+            raise ValueError("Policy 'ignore_alerts' must be a list of rule objects")
+        for idx, rule in enumerate(rules):
+            if not isinstance(rule, dict):
+                raise ValueError(f"ignore_alerts[{idx}] must be a JSON object")
+            unknown_rule = set(rule) - _ALLOWED_RULE_KEYS
+            if unknown_rule:
+                raise ValueError(f"ignore_alerts[{idx}] has unsupported key(s): {sorted(unknown_rule)}")
+            has_clause = False
+            for k, v in rule.items():
+                if v is None:
+                    continue
+                if not isinstance(v, str) or not v.strip():
+                    raise ValueError(f"ignore_alerts[{idx}].{k} must be a non-empty string")
+                if k == "severity" and v.upper() not in _SEVERITY_RANK:
+                    raise ValueError(f"ignore_alerts[{idx}].severity {v!r} is invalid")
+                has_clause = True
+            if not has_clause:
+                raise ValueError(f"ignore_alerts[{idx}] must specify at least one matching predicate")
+
+
 def load_policy(policy_path: Path | None, *, min_severity: str | None = None) -> dict[str, Any]:
     policy: dict[str, Any] = {}
     if policy_path is not None:
@@ -82,26 +126,38 @@ def load_policy(policy_path: Path | None, *, min_severity: str | None = None) ->
         policy = dict(raw)
     if min_severity is not None:
         policy["min_severity"] = min_severity.upper()
+    if policy:
+        _validate_policy(policy)
     return policy
 
 
 def _rule_matches(alert: dict[str, Any], rule: dict[str, Any]) -> bool:
+    matched_any = False
     ep = str(alert.get("endpoint") or "")
-    if rule.get("endpoint") and not fnmatch.fnmatch(ep, str(rule["endpoint"])):
-        return False
-    if rule.get("category") and str(alert.get("category") or "") != str(rule["category"]):
-        return False
-    if rule.get("severity") and str(alert.get("severity") or "").upper() != str(rule["severity"]).upper():
-        return False
+    if rule.get("endpoint"):
+        matched_any = True
+        if not fnmatch.fnmatch(ep, str(rule["endpoint"])):
+            return False
+    if rule.get("category"):
+        matched_any = True
+        if str(alert.get("category") or "") != str(rule["category"]):
+            return False
+    if rule.get("severity"):
+        matched_any = True
+        if str(alert.get("severity") or "").upper() != str(rule["severity"]).upper():
+            return False
     needle = rule.get("description_contains")
-    if needle and str(needle).lower() not in str(alert.get("description") or "").lower():
-        return False
-    return True
+    if needle:
+        matched_any = True
+        if str(needle).lower() not in str(alert.get("description") or "").lower():
+            return False
+    return matched_any
 
 
 def filter_alerts(alerts: list[dict[str, Any]], policy: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     if not policy:
         return list(alerts)
+    _validate_policy(policy)
     min_sev = str(policy.get("min_severity") or "LOW").upper()
     min_rank = _SEVERITY_RANK.get(min_sev, 0)
     ignore_categories = {str(c) for c in (policy.get("ignore_categories") or [])}

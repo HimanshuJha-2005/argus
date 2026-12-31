@@ -281,3 +281,29 @@ def test_ci_gate_does_not_flag_framework_openapi_meta_routes_as_shadow():
         )
         == 1
     )
+
+
+def test_ci_gate_rejects_empty_or_invalid_policy_rules(tmp_path: Path):
+    import json
+    import pytest
+    from argus_python import gate
+
+    topo = {"kpis": {"shadow_endpoints": 0}, "endpoints": []}
+    alerts = [{"endpoint": "GET /x", "category": "SECRET_LEAK", "severity": "CRITICAL", "description": "leak"}]
+
+    for bad_policy in (
+        {"ignore_alerts": [{}]},
+        {"ignore_alerts": [{"unknown_key": "x"}]},
+        {"ignore_alerts": ["not-a-dict"]},
+        {"ignore_alerts": [{"endpoint": "GET /x", "severity": "EXTREME"}]},
+        {"min_severity": "BOGUS"},
+        {"unknown_top_key": True},
+        {"ignore_routes": "GET /x"},
+    ):
+        with pytest.raises(ValueError):
+            gate.evaluate_gate(topology=topo, alerts=alerts, policy=bad_policy)
+
+    bad_file = tmp_path / "bad_policy.json"
+    bad_file.write_text(json.dumps({"ignore_alerts": [{}]}), encoding="utf-8")
+    with pytest.raises(ValueError):
+        gate.load_policy(bad_file)
