@@ -4,6 +4,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -154,5 +155,82 @@ class PayloadInspectorTest {
                 "GET", "/stripe-rk", Map.of(), ("{\"restricted\":\"" + rkKey + "\"}").getBytes(StandardCharsets.UTF_8), 200
         ));
         assertThat(rkReport.hasLeaks()).isTrue();
+    }
+
+    @Test
+    @DisplayName("Wave 2: sub-50ms 2MB scan, severity eviction, >1024 JSON strings, URL decode, Python rule parity, and deep/array schema")
+    void shouldMeetParitySpeedEvictionAndCoverageTargets() {
+        // 1. Substring prefilter speed on 2MB benign and partial DB URL payloads
+        byte[] twoMbBenign = ("{\"pad\":\"" + "a".repeat(1_950_000) + "\"}").getBytes(StandardCharsets.UTF_8);
+        for (int i = 0; i < 10; i++) {
+            inspector.inspect(new InspectableTransaction("POST", "/fast", Map.of(), twoMbBenign, 200));
+        }
+        long startNs = System.nanoTime();
+        InspectionReport fastReport = inspector.inspect(new InspectableTransaction("POST", "/fast", Map.of(), twoMbBenign, 200));
+        long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
+        assertThat(fastReport.hasLeaks()).isFalse();
+        assertThat(elapsedMs).as("2MB benign payload inspection must be fast (< 50ms)").isLessThan(50L);
+
+        // 2. Severity eviction: 105 emails in headers must not drown out a CRITICAL Stripe secret in body
+        Map<String, String> noisyHeaders = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < 105; i++) {
+            noisyHeaders.put("X-Email-" + i, "u" + i + "@example.org");
+        }
+        String stripe = "sk" + "_live_eviction_test_00000000000001";
+        InspectionReport evictReport = inspector.inspect(new InspectableTransaction(
+                "POST", "/evict", noisyHeaders, ("{\"k\":\"" + stripe + "\"}").getBytes(StandardCharsets.UTF_8), 200
+        ));
+        assertThat(evictReport.findings())
+                .anyMatch(f -> f.severity() == Severity.CRITICAL && f.description().contains("Stripe"));
+
+        // 3. >1024 JSON strings bypass
+        StringBuilder manyJson = new StringBuilder("{\"pad\":[");
+        for (int i = 0; i < 1035; i++) {
+            if (i > 0) manyJson.append(',');
+            manyJson.append("\"v").append(i).append('"');
+        }
+        manyJson.append("],\"leak\":\"\\u0073k").append("_live_past_1024_token_00000001\"}");
+        InspectionReport past1024 = inspector.inspect(new InspectableTransaction(
+                "POST", "/many", Map.of(), manyJson.toString().getBytes(StandardCharsets.UTF_8), 200
+        ));
+        assertThat(past1024.findings()).anyMatch(f -> f.description().contains("Stripe"));
+
+        // 4. URL-encoded form body detection
+        String form = "email=alice%40example.com&api_key=%73k" + "_live_url_encoded_0000000001";
+        InspectionReport formReport = inspector.inspect(new InspectableTransaction(
+                "POST", "/form", Map.of(), form.getBytes(StandardCharsets.UTF_8), 200
+        ));
+        assertThat(formReport.findings()).anyMatch(f -> f.description().contains("Email"));
+        assertThat(formReport.findings()).anyMatch(f -> f.description().contains("Stripe"));
+
+        // 5. Python rule parity: OpenAI, Anthropic, Azure, Luhn card, Verhoeff Aadhaar, Phone, IBAN
+        String parity = "oai=" + "sk" + "-proj-AbCdEf1234567890AbCdEf12 "
+                + "ant=" + "sk" + "-ant-api03-AbCdEf1234567890AbCdEf12 "
+                + "az=AccountKey=dGhpcyBpcyBhIHNhbXBsZSBhY2NvdW50IGtleSBmb3IgdGVzdHM= "
+                + "card=4532-0151-1283-0366 aadhaar=2345 6789 0124 bad=2345 6789 0123 "
+                + "phone=+1-415-555-2671 iban=DE89370400440532013000";
+        InspectionReport parityReport = inspector.inspect(new InspectableTransaction(
+                "POST", "/parity", Map.of(), parity.getBytes(StandardCharsets.UTF_8), 200
+        ));
+        List<String> descs = parityReport.findings().stream().map(SecurityFinding::description).toList();
+        assertThat(descs).anyMatch(d -> d.contains("OpenAI"))
+                .anyMatch(d -> d.contains("Anthropic"))
+                .anyMatch(d -> d.contains("Azure"))
+                .anyMatch(d -> d.contains("Payment Card"))
+                .anyMatch(d -> d.contains("Aadhaar"))
+                .anyMatch(d -> d.contains("Phone"))
+                .anyMatch(d -> d.contains("IBAN"));
+
+        // 6. Array items merge & extreme nesting truncation flag
+        InspectionReport arrReport = inspector.inspect(new InspectableTransaction(
+                "GET", "/arr", Map.of(), "[{\"a\":1},{\"b\":\"x\"}]".getBytes(StandardCharsets.UTF_8), 200
+        ));
+        assertThat(arrReport.inferredSchema()).contains("\"a\"").contains("\"b\"");
+
+        String deep = "{\"x\":".repeat(1200) + "1" + "}".repeat(1200);
+        InspectionReport deepNested = inspector.inspect(new InspectableTransaction(
+                "GET", "/nest", Map.of(), deep.getBytes(StandardCharsets.UTF_8), 200
+        ));
+        assertThat(deepNested.inspectionTruncated()).isTrue();
     }
 }
