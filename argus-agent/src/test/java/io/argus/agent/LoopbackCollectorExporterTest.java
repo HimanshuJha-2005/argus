@@ -247,4 +247,55 @@ class LoopbackCollectorExporterTest {
             server.stop(0);
         }
     }
+
+    @Test
+    void shouldEnforceCircuitBreakerOn413SplitAndCloseHttpClientOnStop() throws Exception {
+        AtomicInteger hits = new AtomicInteger(0);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/telemetry", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            hits.incrementAndGet();
+            exchange.sendResponseHeaders(413, -1);
+            exchange.close();
+        });
+        server.start();
+
+        try {
+            int port = server.getAddress().getPort();
+            TelemetryRingBuffer<CapturedTransaction> buffer = TelemetryRingBuffer.create(256);
+            for (int i = 0; i < 100; i++) {
+                buffer.offer(new CapturedTransaction("GET", "/big/" + i, "/big/" + i, 200, 100L));
+            }
+            LoopbackCollectorExporter exporter = new LoopbackCollectorExporter(
+                    buffer,
+                    "http://127.0.0.1:" + port + "/v1/telemetry",
+                    "argus-sample-java"
+            );
+            boolean ok = exporter.flushOnce(new ArrayList<>());
+            assertThat(ok).isFalse();
+            assertThat(exporter.isInBypassMode()).isTrue();
+            assertThat(hits.get()).isLessThanOrEqualTo(50);
+            exporter.stopAndFlush();
+
+            long baseline = Thread.getAllStackTraces().keySet().stream()
+                    .filter(t -> t.getName().contains("HttpClient-"))
+                    .count();
+            for (int c = 0; c < 4; c++) {
+                TelemetryRingBuffer<CapturedTransaction> b = TelemetryRingBuffer.create(16);
+                LoopbackCollectorExporter exp = new LoopbackCollectorExporter(
+                        b, "http://127.0.0.1:" + port + "/v1/telemetry", "svc-" + c
+                );
+                exp.start();
+                b.offer(new CapturedTransaction("GET", "/ping", "/ping", 200, 1L));
+                exp.stopAndFlush();
+            }
+            Thread.sleep(100);
+            long after = Thread.getAllStackTraces().keySet().stream()
+                    .filter(t -> t.getName().contains("HttpClient-"))
+                    .count();
+            assertThat(after).isLessThanOrEqualTo(baseline);
+        } finally {
+            server.stop(0);
+        }
+    }
 }

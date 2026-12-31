@@ -13,6 +13,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
@@ -36,6 +37,7 @@ public final class LoopbackCollectorExporter {
     private final String producerId;
     private final String collectorToken;
     private final HttpClient httpClient;
+    private final AtomicBoolean clientClosed = new AtomicBoolean(false);
     private final ReentrantLock flushLock = new ReentrantLock();
     private volatile boolean running = false;
     private Thread workerThread;
@@ -107,6 +109,7 @@ public final class LoopbackCollectorExporter {
         if (workerThread != null) {
             workerThread.interrupt();
         }
+        closeHttpClient();
     }
 
     /**
@@ -122,22 +125,38 @@ public final class LoopbackCollectorExporter {
                 worker.interrupt();
             }
         }
-        long deadline = System.nanoTime() + SHUTDOWN_DEADLINE_NANOS;
-        if (worker != null && worker != Thread.currentThread()) {
-            try {
-                worker.join(2000L);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+        try {
+            long deadline = System.nanoTime() + SHUTDOWN_DEADLINE_NANOS;
+            if (worker != null && worker != Thread.currentThread()) {
+                try {
+                    worker.join(2000L);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
             }
+            List<CapturedTransaction> batch = new ArrayList<>(MAX_BATCH_SIZE);
+            for (int pass = 0; pass < 200 && ringBuffer.size() > 0 && !isInBypassMode(); pass++) {
+                if (System.nanoTime() >= deadline) {
+                    break;
+                }
+                if (!flushOnce(batch)) {
+                    break;
+                }
+            }
+        } finally {
+            closeHttpClient();
         }
-        List<CapturedTransaction> batch = new ArrayList<>(MAX_BATCH_SIZE);
-        for (int pass = 0; pass < 200 && ringBuffer.size() > 0 && !isInBypassMode(); pass++) {
-            if (System.nanoTime() >= deadline) {
-                break;
-            }
-            if (!flushOnce(batch)) {
-                break;
-            }
+    }
+
+    private void closeHttpClient() {
+        if (!clientClosed.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            httpClient.shutdownNow();
+            httpClient.close();
+        } catch (Throwable ignored) {
+            // Shutdown cleanup must never break host shutdown
         }
     }
 
@@ -146,7 +165,7 @@ public final class LoopbackCollectorExporter {
         while (running) {
             try {
                 boolean ok = flushOnce(batch);
-                if (ok && ringBuffer.size() > 0 && !isInBypassMode()) {
+                if (ok && !batch.isEmpty() && ringBuffer.size() > 0 && !isInBypassMode()) {
                     continue;
                 }
                 Thread.sleep(POLL_INTERVAL_MS);
@@ -162,7 +181,7 @@ public final class LoopbackCollectorExporter {
     public boolean flushOnce(List<CapturedTransaction> batch) {
         flushLock.lock();
         try {
-            if (bypassOpen && (System.nanoTime() - circuitOpenedAtNanos) < COOLDOWN_NANOS) {
+            if (clientClosed.get() || isInBypassMode()) {
                 return false;
             }
 
@@ -178,6 +197,9 @@ public final class LoopbackCollectorExporter {
     }
 
     private boolean sendBatchWithSplitRetry(List<CapturedTransaction> batch) {
+        if (isInBypassMode() || clientClosed.get()) {
+            return false;
+        }
         String jsonPayload = toBatchJson(batch, ringBuffer.droppedCount());
         Duration reqTimeout = jsonPayload.length() > (1024 * 1024)
                 ? Duration.ofSeconds(5)
@@ -198,6 +220,13 @@ public final class LoopbackCollectorExporter {
                 return true;
             }
             if (status == 413 && batch.size() > 1) {
+                consecutiveFailures++;
+                if (consecutiveFailures >= FAILURE_THRESHOLD) {
+                    bypassOpen = true;
+                    circuitOpenedAtNanos = System.nanoTime();
+                    exportFailedEventsTotal += batch.size();
+                    return false;
+                }
                 int mid = batch.size() / 2;
                 boolean left = sendBatchWithSplitRetry(new ArrayList<>(batch.subList(0, mid)));
                 boolean right = sendBatchWithSplitRetry(new ArrayList<>(batch.subList(mid, batch.size())));
