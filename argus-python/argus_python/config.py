@@ -65,7 +65,7 @@ class SensorConfig:
     flush_interval_seconds: float = 0.10
     failure_threshold: int = 50
     cooldown_seconds: float = 60.0
-    request_timeout_seconds: float = 1.0
+    request_timeout_seconds: float = 5.0
     enable_exporter: bool = True
     allow_remote_collector: bool = False
     trust_identity_headers: bool = False
@@ -122,6 +122,8 @@ class SensorConfig:
         )
         flush_ms_raw = source.get("ARGUS_FLUSH_INTERVAL_MS")
         flush_interval_seconds = float(flush_ms_raw) / 1000.0 if flush_ms_raw is not None else 0.10
+        timeout_raw = source.get("ARGUS_REQUEST_TIMEOUT_SECONDS")
+        request_timeout_seconds = float(timeout_raw) if timeout_raw is not None else 5.0
         exclude_raw = source.get("ARGUS_EXCLUDE_PATHS") or ""
         exclude_paths = frozenset(p.strip() for p in exclude_raw.split(",") if p.strip())
 
@@ -137,6 +139,7 @@ class SensorConfig:
             flush_interval_seconds=flush_interval_seconds,
             failure_threshold=int(source.get("ARGUS_FAILURE_THRESHOLD", 50)),
             cooldown_seconds=float(source.get("ARGUS_COOLDOWN_SECONDS", 60.0)),
+            request_timeout_seconds=request_timeout_seconds,
             enable_exporter=_parse_bool(source.get("ARGUS_ENABLE_EXPORTER", "true")),
             allow_remote_collector=_parse_bool(source.get("ARGUS_ALLOW_REMOTE_COLLECTOR", "false")),
             trust_identity_headers=_parse_bool(source.get("ARGUS_TRUST_IDENTITY_HEADERS", "false")),

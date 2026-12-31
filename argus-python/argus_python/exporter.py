@@ -96,7 +96,7 @@ class LoopbackExporter:
         service_name: str = "argus-python-service",
         batch_size: int = 100,
         flush_interval_seconds: float = 0.10,
-        request_timeout_seconds: float = 1.0,
+        request_timeout_seconds: float = 5.0,
         circuit_breaker: CircuitBreaker | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
         allow_remote_collector: bool = False,
@@ -303,7 +303,7 @@ class LoopbackExporter:
             if not self._breaker.allow_request():
                 return False
 
-            batch = self._buffer.drain_to(self._batch_size, max_batch_bytes=16 * 1024 * 1024)
+            batch = self._buffer.drain_to(self._batch_size, max_batch_bytes=4 * 1024 * 1024)
             if not batch:
                 return True
 
