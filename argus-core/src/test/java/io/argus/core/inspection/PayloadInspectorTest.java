@@ -232,5 +232,20 @@ class PayloadInspectorTest {
                 "GET", "/nest", Map.of(), deep.getBytes(StandardCharsets.UTF_8), 200
         ));
         assertThat(deepNested.inspectionTruncated()).isTrue();
+
+        // 7. Dotted version chains & metadata headers must not emit LOW Phone Number false positives
+        InspectionReport versionReport = inspector.inspect(new InspectableTransaction(
+                "GET",
+                "/ua",
+                Map.of(
+                        "User-Agent", "Mozilla/5.0 WindowsPowerShell/5.1.26100.28945 555-123-4567",
+                        "Server", "proxy/555.123.4567"
+                ),
+                "{\"ver\":\"2.555.123.4567\",\"call\":\"Call 555-123-4567.\"}".getBytes(StandardCharsets.UTF_8),
+                200
+        ));
+        assertThat(versionReport.findings())
+                .filteredOn(f -> "Phone Number".equals(f.description()))
+                .hasSize(1);
     }
 }

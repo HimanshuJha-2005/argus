@@ -39,6 +39,12 @@ final class DefaultPayloadInspector implements PayloadInspector {
     private static final int MAX_FINDINGS = 100;
     private static final int MAX_SCHEMA_DEPTH = 64;
     private static final int MAX_ARRAY_SCHEMA_SAMPLE = 16;
+    private static final Set<String> METADATA_HEADERS_NO_LOW_PHONE = Set.of(
+            "accept", "accept-encoding", "accept-language", "cache-control", "connection",
+            "content-length", "content-type", "date", "etag", "expires", "host",
+            "if-modified-since", "if-none-match", "last-modified", "pragma", "server",
+            "user-agent", "vary", "via", "x-powered-by"
+    );
 
     private static final Pattern HEX_32_LOWER = Pattern.compile("^[0-9a-f]{32}$");
     private static final Pattern HEX_ONLY = Pattern.compile("^[0-9a-fA-F]{32,}$");
@@ -302,7 +308,7 @@ final class DefaultPayloadInspector implements PayloadInspector {
                     2, 4
             ),
             new SecretRule(
-                    Pattern.compile("(?<![A-Za-z0-9_+])\\+\\d{1,3}[ .-]?(?:\\(\\d{2,4}\\)|\\d{2,4})[ .-]\\d{3,4}[ .-]\\d{4}(?![A-Za-z0-9_])"),
+                    Pattern.compile("(?<!\\d\\.)(?<![A-Za-z0-9_+])\\+\\d{1,3}[ .-]?(?:\\(\\d{2,4}\\)|\\d{2,4})[ .-]\\d{3,4}[ .-]\\d{4}(?!\\.\\d)(?![A-Za-z0-9_])"),
                     FindingCategory.PII_LEAK,
                     "Phone Number",
                     Severity.LOW,
@@ -312,7 +318,7 @@ final class DefaultPayloadInspector implements PayloadInspector {
                     2, 4
             ),
             new SecretRule(
-                    Pattern.compile("(?<![A-Za-z0-9_-])(?:\\(\\d{3}\\)[ .-]?\\d{3}[ .-]?\\d{4}|(?:1[ .-])?\\d{3}[ .-]\\d{3}[ .-]\\d{4})(?![A-Za-z0-9_-])"),
+                    Pattern.compile("(?<!\\d\\.)(?<![A-Za-z0-9_-])(?:\\(\\d{3}\\)[ .-]?\\d{3}[ .-]?\\d{4}|(?:1[ .-])?\\d{3}[ .-]\\d{3}[ .-]\\d{4})(?!\\.\\d)(?![A-Za-z0-9_-])"),
                     FindingCategory.PII_LEAK,
                     "Phone Number",
                     Severity.LOW,
@@ -333,11 +339,30 @@ final class DefaultPayloadInspector implements PayloadInspector {
         Map<String, String> headers = transaction.headers();
         if (headers != null && !headers.isEmpty()) {
             for (Map.Entry<String, String> entry : headers.entrySet()) {
-                if (entry.getKey() != null && !entry.getKey().isEmpty()) {
-                    scanText(entry.getKey(), findings, seen, false);
+                String key = entry.getKey();
+                String val = entry.getValue();
+                if (key != null && !key.isEmpty()) {
+                    scanText(key, findings, seen, false);
                 }
-                if (entry.getValue() != null && !entry.getValue().isEmpty()) {
-                    scanText(entry.getValue(), findings, seen, false);
+                if (val != null && !val.isEmpty()) {
+                    String normKey = key == null ? "" : key.trim().toLowerCase(Locale.ROOT);
+                    boolean isMetadataHeader = METADATA_HEADERS_NO_LOW_PHONE.contains(normKey)
+                            || normKey.startsWith("sec-ch-ua");
+                    if (!isMetadataHeader) {
+                        scanText(val, findings, seen, false);
+                    } else {
+                        List<SecurityFinding> headerFindings = new ArrayList<>();
+                        Set<SecurityFinding> headerSeen = new HashSet<>();
+                        scanText(val, headerFindings, headerSeen, false);
+                        for (SecurityFinding finding : headerFindings) {
+                            if ("Phone Number".equals(finding.description()) && finding.severity() == Severity.LOW) {
+                                continue;
+                            }
+                            if (seen.add(finding)) {
+                                findings.add(finding);
+                            }
+                        }
+                    }
                 }
             }
         }
