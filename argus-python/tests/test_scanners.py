@@ -241,3 +241,26 @@ def test_wave2_bfs_escapes_urldecode_modern_rules_entropy_fp_and_schema_cap():
     cap_report = PayloadInspector().inspect(json.dumps(many_emails).encode("utf-8"))
     assert cap_report.inferred_schema.get("type") == "object"
     assert cap_report.findings_suppressed > 0
+
+
+def test_version_strings_and_metadata_headers_do_not_false_positive_as_phone() -> None:
+    from argus_python.collector import CollectorState
+
+    # Dotted build/version chains must not match as Phone Number, while real phones still do.
+    assert [f for f in scan_pii("WindowsPowerShell/5.1.26100.28945 2.555.123.4567 26100.28948") if f.description == "Phone Number"] == []
+    assert any(f.description == "Phone Number" for f in scan_pii("Call 555-123-4567."))
+
+    # Metadata headers must not emit LOW Phone Number alerts, but still catch secrets/high-confidence PII.
+    state = CollectorState()
+    clean_findings = state._inspect_headers(
+        {
+            "User-Agent": "Mozilla/5.0 (Windows NT; Windows NT 10.0) WindowsPowerShell/5.1.26100.28945 555-123-4567",
+            "Server": "proxy/555.123.4567",
+        }
+    )
+    assert not any(f.description == "Phone Number" for f in clean_findings)
+
+    secret_findings = state._inspect_headers(
+        {"User-Agent": "sk" + "_live_header_secret_0000000001"}
+    )
+    assert any("Stripe" in f.description for f in secret_findings)

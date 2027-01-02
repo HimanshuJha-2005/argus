@@ -336,20 +336,57 @@ class CollectorState:
                     ep.has_drift = has_drift
                     ep.drift_reasons = drift_reasons
 
+    _METADATA_HEADERS_NO_LOW_PHONE = frozenset(
+        {
+            "accept",
+            "accept-encoding",
+            "accept-language",
+            "cache-control",
+            "connection",
+            "content-length",
+            "content-type",
+            "date",
+            "etag",
+            "expires",
+            "host",
+            "if-modified-since",
+            "if-none-match",
+            "last-modified",
+            "pragma",
+            "server",
+            "user-agent",
+            "vary",
+            "via",
+            "x-powered-by",
+        }
+    )
+
     def _inspect_headers(self, headers: dict[str, Any]) -> tuple[Any, ...]:
         if not headers:
             return ()
-        lines = []
+        regular_lines = []
+        metadata_lines = []
         for k, v in headers.items():
             if v is None:
                 continue
             val = str(v)
             if not val or val == "[REDACTED]":
                 continue
-            lines.append(f"{k}: {val}")
-        if not lines:
-            return ()
-        return self._header_inspector.inspect("\n".join(lines)).findings
+            line = f"{k}: {val}"
+            key_norm = str(k).strip().lower()
+            if key_norm in self._METADATA_HEADERS_NO_LOW_PHONE or key_norm.startswith("sec-ch-ua"):
+                metadata_lines.append(line)
+            else:
+                regular_lines.append(line)
+        findings: list[Any] = []
+        if regular_lines:
+            findings.extend(self._header_inspector.inspect("\n".join(regular_lines)).findings)
+        if metadata_lines:
+            for finding in self._header_inspector.inspect("\n".join(metadata_lines)).findings:
+                if finding.description == "Phone Number" and finding.severity.value == "LOW":
+                    continue
+                findings.append(finding)
+        return tuple(findings)
 
     @staticmethod
     def _precompute_schema_observation(

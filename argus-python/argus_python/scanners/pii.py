@@ -108,6 +108,11 @@ def _passes_boundary(text: str, start: int, end: int, mode: BoundaryMode) -> boo
         return (not prev_ch or not prev_ch.isalnum()) and (not next_ch or not next_ch.isalnum())
     if mode == "email":
         return prev_ch not in _EMAIL_BLOCK_CHARS and next_ch not in _EMAIL_BLOCK_CHARS
+    if mode in ("phone", "phone_plus"):
+        if prev_ch == "." and start >= 2 and text[start - 2].isdigit():
+            return False
+        if next_ch == "." and end + 1 < len(text) and text[end + 1].isdigit():
+            return False
     if mode == "phone_plus":
         return (prev_ch not in _PHONE_BLOCK_CHARS and prev_ch != "+") and (
             not next_ch or (not next_ch.isalnum() and next_ch != "_")
@@ -184,7 +189,7 @@ PII_RULES: tuple[PiiRule, ...] = (
         required_char="(",
     ),
     PiiRule(
-        re.compile(r"(?:1[ .-]\d{3}[ .-]\d{3}[ .-]\d{4}|\d{3}(?:[ .-]\d{3}[ .-]\d{4}|\d{2}[ .-]\d{5}|\d{7}))"),
+        re.compile(r"(?:1[ .-]\d{3}[ .-]\d{3}[ .-]\d{4}|\d{3}(?:[ .-]\d{3}[ .-]\d{4}|\d{2}[ -]\d{5}|\d{7}))"),
         "Phone Number",
         Severity.LOW,
         boundary="phone",
